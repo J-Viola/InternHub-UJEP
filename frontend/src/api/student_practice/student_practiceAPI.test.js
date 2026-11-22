@@ -49,4 +49,20 @@ describe("useStudentPracticeAPI workflow fail-closed", () => {
         const card = await result.current.getStudentPracticeCard(1);
         expect(card.student_practice_status.workflow_status).toBe(workflowStatus);
     });
+
+    test("confirmContract without a date sends an empty body", async () => {
+        mockApi.post.mockResolvedValue({ data: { detail: "ok" } });
+        const { result } = renderHook(() => useStudentPracticeAPI());
+        await result.current.confirmContract(7);
+        expect(mockApi.post).toHaveBeenCalledWith("/student-practices/7/confirm-contract/", {});
+    });
+
+    test("confirmContract with a date sends contract_received_date", async () => {
+        mockApi.post.mockResolvedValue({ data: { detail: "ok" } });
+        const { result } = renderHook(() => useStudentPracticeAPI());
+        await result.current.confirmContract(7, "2026-01-05");
+        expect(mockApi.post).toHaveBeenCalledWith("/student-practices/7/confirm-contract/", {
+            contract_received_date: "2026-01-05",
+        });
+    });
 });

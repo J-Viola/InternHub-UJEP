@@ -642,19 +642,12 @@ class UAT15IndividualCycleTests(UAT1315FixtureMixin, TestCase):
         sp.refresh_from_db()
         self.assertEqual(sp.workflow_state, StudentPracticeWorkflowState.DOCUMENTS_RESUBMITTED)
 
-        # Review musí opravný dokument schválit, jinak je přechod zablokovaný.
+        # Review opravy (rozhodnutí 4B): praxe byla zasmluvněná a FEEDBACK je
+        # schválený → garant jedním „Schválit“ u dokumentu vrátí praxi do ENDED.
         self.assertEqual(
             self.review_document(feedback, self.garant, DocumentStatus.APPROVED.value).status_code,
             200,
         )
-        returned = self.transition(
-            self.garant,
-            sp,
-            StudentPracticeWorkflowState.ENDED,
-            reason="Opravné dokumenty schváleny.",
-        )
-
-        self.assertEqual(returned.status_code, 200, returned.data)
         sp.refresh_from_db()
         self.assertEqual(sp.workflow_state, StudentPracticeWorkflowState.ENDED)
         self.assertEqual(sp.workflow_status_label, "Ukončeno")

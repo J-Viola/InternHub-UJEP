@@ -32,28 +32,3 @@ export function parseCzechDateTime(dateStr) {
   }
   return new Date(year, month, day);
 }
-
-/**
- * Compute the number of full days between a parsed Czech date and now.
- * Returns 0 when dateStr is null/unparseable.
- *
- * @param {string|null|undefined} dateStr
- * @returns {number} days elapsed (rounded up)
- */
-export function daysSinceCzechDate(dateStr) {
-  const date = parseCzechDateTime(dateStr);
-  if (!date) return 0;
-  const now = new Date();
-  return Math.ceil(Math.abs(now - date) / (1000 * 60 * 60 * 24));
-}
-
-/**
- * Returns true if the given Czech date string is older than `thresholdDays` days.
- *
- * @param {string|null|undefined} dateStr
- * @param {number} thresholdDays
- * @returns {boolean}
- */
-export function isOlderThan(dateStr, thresholdDays) {
-  return daysSinceCzechDate(dateStr) > thresholdDays;
-}

@@ -564,3 +564,16 @@ class TestRegistrationEmailServiceMethods:
         assert len(mail.outbox) == 1
         assert garant.email in mail.outbox[0].to
         assert "ručně zadanými údaji" in mail.outbox[0].subject
+
+
+@pytest.mark.django_db
+def test_create_notification_sends_email_only_after_commit(student_user, django_capture_on_commit_callbacks):
+    """E-mail k notifikaci odchází až po potvrzení transakce (rollback ani retry ho nezdvojí)."""
+    with django_capture_on_commit_callbacks(execute=False) as callbacks:
+        NotificationService.create_notification(recipient=student_user, verb="TEST", message="Zpráva")
+    assert mail.outbox == []
+    assert Notification.objects.filter(recipient=student_user, verb="TEST").exists()
+
+    for callback in callbacks:
+        callback()
+    assert [m.to for m in mail.outbox] == [[student_user.email]]

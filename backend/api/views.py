@@ -24,10 +24,7 @@ from api.file_access import (
     user_can_access_storage_path,
 )
 from api.test_scenarios import ScenarioBuilder
-from users.models import (
-    ActionLog,
-    EmployerProfile,
-)
+from users.models import ActionLog
 from users.permissions import (
     IsAdminUser,
     IsGarantPraxe,
@@ -123,7 +120,7 @@ class ServeUserFileView(ServeStorageFileView):
 
 
 class UniqueLocationsListView(APIView):
-    """De-duplicated set of cities + addresses for the listing-page location filter."""
+    """Seřazená města nabídek viditelných v katalogu (pro filtr lokality)."""
 
     permission_classes = [AllowAny]
 
@@ -133,10 +130,21 @@ class UniqueLocationsListView(APIView):
         responses={200: OpenApiResponse(description="List of unique locations")},
     )
     def get(self, request):
-        profiles = EmployerProfile.objects
-        cities = profiles.exclude(city__isnull=True, city="").values_list("city", flat=True)
-        addresses = profiles.exclude(address__isnull=True, address="").values_list("address", flat=True)
-        return Response(sorted(set(cities) | set(addresses)))
+        # Stejný filtr jako katalog (practices/views.py StudentPracticeViewSet),
+        # aby volby filtru odpovídaly nabídkám, na které filtr skutečně míří.
+        from practices.models import Practice, PracticeWorkflowState
+
+        cities = (
+            Practice.objects.filter(
+                is_active=True,
+                workflow_state=PracticeWorkflowState.OPEN_FOR_APPLICATIONS,
+                is_cancelled=False,
+            )
+            .exclude(city__isnull=True)
+            .exclude(city="")
+            .values_list("city", flat=True)
+        )
+        return Response(sorted(set(cities)))
 
 
 class StorageAuthCheckView(APIView):
@@ -450,6 +458,7 @@ class DataExportView(APIView):
             params = getattr(request, "query_params", request.GET)
             fmt = str(params.get("format", "xlsx")).lower()
             year = params.get("year")
+            academic_year = params.get("academic_year")
             state = params.get("workflow_state")
             subject_id = params.get("subject_id")
             employer_id = params.get("employer_id")
@@ -466,8 +475,20 @@ class DataExportView(APIView):
                     return Response({"detail": "Neplatný filtr workflow_state."}, status=400)
                 state = state_value
 
+            # Akademický rok = počáteční rok (2025 → 2025/2026, tj. 1. 9. 2025 – 31. 8. 2026).
+            if academic_year not in (None, ""):
+                try:
+                    academic_year = int(str(academic_year).strip())
+                    if not 1900 <= academic_year <= 9998:
+                        raise ValueError
+                except (TypeError, ValueError):
+                    return Response({"detail": "Neplatný akademický rok."}, status=400)
+            else:
+                academic_year = None
+
             filters = {
                 "year": year,
+                "academic_year": academic_year,
                 "workflow_state": state,
                 "subject_id": subject_id,
                 "employer_id": employer_id,
@@ -532,17 +553,7 @@ class DataExportView(APIView):
             # Synchronní export pro ≤500 záznamů (scope = stejný guard jako count)
             qs = StudentPractice.objects.filter(is_cancelled=False)
             qs = ExportService.apply_scope(qs, dept_ids, org_employer, owner_user)
-
-            if year:
-                qs = qs.filter(year=year)
-            if state is not None:
-                qs = qs.filter(workflow_state=state)
-            if subject_id:
-                qs = qs.filter(practice__subject_id=subject_id)
-            if employer_id:
-                qs = qs.filter(practice__employer_id=employer_id)
-            if institution:
-                qs = qs.filter(practice__employer__company_name__icontains=institution)
+            qs = ExportService.apply_filters(qs, filters)
 
             if fmt == "csv":
                 csv_content = ExportService.generate_csv(qs)

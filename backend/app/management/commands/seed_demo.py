@@ -237,7 +237,12 @@ class Command(BaseCommand):
             # (dřívější ``employer_id=user.pk`` mohlo převzít cizí profil se shodným PK).
             profile = user.employer_profile
             if profile is None:
-                profile = EmployerProfile.objects.create(company_name=ORG_COMPANY, ico=ORG_ICO, approval_status=ApprovalStatus.APPROVED)
+                profile = EmployerProfile.objects.create(
+                    company_name=ORG_COMPANY,
+                    ico=ORG_ICO,
+                    city="Ústí nad Labem",
+                    approval_status=ApprovalStatus.APPROVED,
+                )
                 user.employer_profile = profile
                 user.save()
         else:  # ST
@@ -269,6 +274,7 @@ class Command(BaseCommand):
                 "workflow_state": PracticeWorkflowState.OPEN_FOR_APPLICATIONS,
                 "available_positions": capacity,
                 "employment_type": employment_type,
+                "city": employer.city,
             },
         )
         return practice

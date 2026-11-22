@@ -119,9 +119,12 @@ export const useStudentPracticeAPI = () => {
     };
 
     // POST /api/student-practices/<id>/confirm-contract/ - Potvrzení přijetí smlouvy
-    const confirmContract = async (studentPracticeId) => {
+    // Nepovinné datum fyzického přijetí smlouvy (jen školní aktér) se posílá
+    // v těle jako contract_received_date; bez data jde prázdné tělo.
+    const confirmContract = async (studentPracticeId, receivedDate) => {
         try {
-            const response = await api.post(`/student-practices/${studentPracticeId}/confirm-contract/`);
+            const body = receivedDate ? { contract_received_date: receivedDate } : {};
+            const response = await api.post(`/student-practices/${studentPracticeId}/confirm-contract/`, body);
             return response.data;
         } catch (error) {
             console.error('Chyba při potvrzování smlouvy:', error);

@@ -42,8 +42,7 @@ paths:
   /api/code-lists/locations/:
     get:
       operationId: code_lists_locations_retrieve
-      description: De-duplicated set of cities + addresses for the listing-page location
-        filter.
+      description: Seřazená města nabídek viditelných v katalogu (pro filtr lokality).
       summary: Get unique practice locations
       tags:
       - Utils

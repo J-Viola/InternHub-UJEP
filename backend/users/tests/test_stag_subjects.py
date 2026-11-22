@@ -11,6 +11,7 @@ from student_practices.models import StudentPractice, StudentPracticeWorkflowSta
 from subject.models import Subject
 from users.models import ApprovalStatus, UserSubject, UserSubjectType
 from users.services import sync_stag_subjects_for_student
+from users.stag_api.exceptions import StagUnreachableError
 from users.stag_api.real_client import RealStagClient
 
 
@@ -78,3 +79,24 @@ def test_sync_keeps_subject_with_ongoing_practice(student_user, practice, subjec
 
     active = set(UserSubject.objects.filter(user=student_user, is_active=True).values_list("subject__subject_code", flat=True))
     assert active == {subject.subject_code, "KI/NEW"}
+
+
+@override_settings(STAG_WS_URL="https://stag.test/ws")
+@mock.patch("users.stag_api.real_client.requests.get")
+def test_subjects_failure_raises_instead_of_empty_list(get):
+    get.side_effect = [_response(payload={"akademRok": "2026"}), _response(status_code=503)]
+
+    with pytest.raises(StagUnreachableError):
+        RealStagClient().get_student_subjects("ticket", "A123")
+
+
+@pytest.mark.django_db
+@override_settings(STAG_MOCK=False, DEMO_LOGIN=False)
+def test_sync_skips_deactivation_when_stag_is_unreachable(student_user, subject):
+    UserSubject.objects.create(user=student_user, subject=subject, role=UserSubjectType.Student)
+
+    with mock.patch("users.services.get_stag_client") as get_client:
+        get_client.return_value.get_student_subjects.side_effect = StagUnreachableError()
+        sync_stag_subjects_for_student("ticket", student_user.os_cislo, student_user)
+
+    assert UserSubject.objects.get(user=student_user, subject=subject).is_active

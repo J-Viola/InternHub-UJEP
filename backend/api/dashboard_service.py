@@ -34,17 +34,15 @@ class DashboardService:
             state_key = state.name
             formatted_counts[state_key] = state_counts.get(state.value, 0)
 
-        # Contract pending — PRELIMINARY_APPROVED without contract_received_date
-        contract_pending_qs = qs.filter(
-            workflow_state=StudentPracticeWorkflowState.PRELIMINARY_APPROVED.value,
-            contract_received_date__isnull=True,
-        ).select_related("user", "practice", "practice__employer")
-
-        contract_pending_count = contract_pending_qs.count()
+        # Contract pending — praxe čeká na zasmluvnění (SMLOUVA_PO_TERMINU).
+        # contract_received_date se nevyhodnocuje: plní se i bez skutečného
+        # postupu do CONTRACTED, rozhoduje stav.
+        contract_pending_count = qs.filter(workflow_state=StudentPracticeWorkflowState.AWAITING_CONTRACT.value).count()
 
         # At risk student practices
         approval_stall_days = SystemSettings.get_solo().practice_approval_stall_days
         credit_alert_days = SystemSettings.get_solo().practice_credit_alert_days
+        contract_overdue_days = SystemSettings.get_solo().practice_contract_overdue_days
         approval_states = [
             StudentPracticeWorkflowState.APPLIED.value,
             StudentPracticeWorkflowState.PRELIMINARY_APPROVED.value,
@@ -146,6 +144,8 @@ class DashboardService:
             "total_active": qs.exclude(workflow_state=StudentPracticeWorkflowState.COMPLETED.value).count(),
             "state_counts": formatted_counts,
             "contract_pending_count": contract_pending_count,
+            "contract_overdue_days": contract_overdue_days,
+            "credit_alert_days": credit_alert_days,
             "at_risk_count": at_risk_count,
             "at_risk_items": at_risk_list,
         }

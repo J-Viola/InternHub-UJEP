@@ -781,8 +781,10 @@ class AdminPracticesListView(generics.ListAPIView):
             ).values_list("practice_id", flat=True)
         )
 
-        approved_student_practices = StudentPractice.objects.filter(practice_id__in=approved_ids, is_cancelled=False).select_related(
-            "user", "practice__subject__department", "practice__employer"
+        approved_student_practices = PracticeService.annotate_awaiting_contract_entered_at(
+            StudentPractice.objects.filter(practice_id__in=approved_ids, is_cancelled=False).select_related(
+                "user", "practice__subject__department", "practice__employer"
+            )
         )
 
         return Response(

@@ -198,6 +198,7 @@ class Command(BaseCommand):
                     Practice.objects.create(
                         employer=profile,
                         subject=subject,
+                        city=profile.city,
                         title=prac_data["title"],
                         description=prac_data["desc"],
                         responsibilities="Dochvilnost, chuť se učit, základní znalost GITu.",

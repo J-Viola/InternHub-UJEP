@@ -214,6 +214,7 @@ class Command(BaseCommand):
                 practice = Practice.objects.create(
                     employer=profile,
                     subject=random.choice(subjects),
+                    city=profile.city,
                     title=fake.job(),
                     description=fake.text(max_nb_chars=500),
                     responsibilities=fake.text(max_nb_chars=200),

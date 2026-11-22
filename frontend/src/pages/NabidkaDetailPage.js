@@ -8,6 +8,7 @@ import { useParams } from "react-router-dom";
 import Button from "@core/Button/Button";
 import StateBadge from "@core/StateBadge";
 import DocsPanel from "@components/Nabidka/DocsPanel";
+import CapacityBadge from "@components/Nabidka/CapacityBadge";
 import PopUpCon from "@core/Container/PopUpCon";
 import { useNabidkaAPI } from "@api/nabidka/nabidkaAPI"
 import { useStudentPracticeAPI } from "@api/student_practice/student_practiceAPI";
@@ -152,7 +153,7 @@ export default function NabidkaDetailPage() {
                 "practice" : id
             })
             if (res) {
-                addMessage("Podat přihlášku", "S")
+                addMessage("Žádost byla úspěšně odeslána", "S")
                 handlePopUp(!popUp)
                 navigate("/praxe")
             }
@@ -254,6 +255,12 @@ export default function NabidkaDetailPage() {
                                 <Icon name="calendar" size={14} color="text-white" />
                                 {entity?.start_date} - {entity?.end_date}
                             </Container>
+                            <CapacityBadge
+                                approvedApplications={entity?.approved_applications}
+                                availablePositions={entity?.available_positions}
+                                prefix="Obsazenost: "
+                                suffix=""
+                            />
                             {Object.entries(skills).flatMap(([category, values]) => values.map((skill, index) => (
                                 <Container key={`${category}-${index}`} property="bg-[#93c5fd] text-white px-5 py-1.5 rounded-full font-medium text-sm shadow-sm whitespace-nowrap">
                                     {SKILL_LABELS[category]}: #{skill}

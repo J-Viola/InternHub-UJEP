@@ -95,7 +95,7 @@ export default function PopUpCon({
 
                 {/* BUTTONY */}
                 <Container property={"flex justify-between ml-4 mr-4 gap-4"}>
-                    <Button id="popup-confirm-button" property={"w-full"} onClick={onSubmit}>{displaySubmitText}</Button>
+                    {onSubmit && <Button id="popup-confirm-button" property={"w-full"} onClick={onSubmit}>{displaySubmitText}</Button>}
                     <Button id="popup-reject-button" variant={"red"} property={"w-full"} onClick={onReject}>{displayRejectText}</Button>
                 </Container>
 

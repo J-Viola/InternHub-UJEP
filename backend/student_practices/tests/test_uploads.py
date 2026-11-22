@@ -15,6 +15,7 @@ import io
 import zipfile
 from datetime import date, timedelta
 
+from django.core.cache import cache
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase
 from rest_framework import status
@@ -43,6 +44,10 @@ class UploadDocumentTests(TestCase):
 
     def setUp(self):
         self.client = APIClient()
+        # SystemSettings (django-solo) drží hodnotu v cache; izoluj testy lhůty
+        # před i po testu, aby změna singletonu neunikla do dalších testů.
+        cache.clear()
+        self.addCleanup(cache.clear)
 
         # Users
         self.student = StudentUser.objects.create(
@@ -152,8 +157,15 @@ class UploadDocumentTests(TestCase):
         response = self.client.post(url, {"document": file}, format="multipart")
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
 
-    def test_late_submission_flag(self):
-        """late_submission=True when uploading after end_date on ENDED practice."""
+    def _set_practice_end_date(self, days_ago):
+        """Nastaví ukončení praxe (practice i SP) na zadaný počet dnů v minulosti."""
+        end_date = date.today() - timedelta(days=days_ago)
+        self.practice.end_date = end_date
+        self.practice.save(update_fields=["end_date"])
+        self.sp.end_date = end_date
+        self.sp.save(update_fields=["end_date"])
+
+    def _upload_pdf(self):
         self.client.force_authenticate(user=self.student)
         url = f"/api/student-practices/upload-document/{self.contract_doc.document_id}"
         pdf = self._make_pdf()
@@ -162,10 +174,68 @@ class UploadDocumentTests(TestCase):
             pdf.read(),
             content_type="application/pdf",
         )
-        response = self.client.post(url, {"document": file}, format="multipart")
+        return self.client.post(url, {"document": file}, format="multipart")
+
+    def test_late_submission_flag(self):
+        """late_submission=True po uplynutí lhůty dokumentace (16 dní po ukončení)."""
+        self._set_practice_end_date(16)
+
+        response = self._upload_pdf()
+
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
         self.contract_doc.refresh_from_db()
         self.assertTrue(self.contract_doc.late_submission)
+
+    def test_not_late_within_documentation_deadline(self):
+        """14 dní po ukončení je stále v 15denní lhůtě → late_submission=False."""
+        self._set_practice_end_date(14)
+
+        response = self._upload_pdf()
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.contract_doc.refresh_from_db()
+        self.assertFalse(self.contract_doc.late_submission)
+
+    def test_not_late_on_documentation_deadline_boundary(self):
+        """Přesně 15 dní po ukončení je poslední den lhůty → late_submission=False."""
+        self._set_practice_end_date(15)
+
+        response = self._upload_pdf()
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.contract_doc.refresh_from_db()
+        self.assertFalse(self.contract_doc.late_submission)
+
+    def test_late_submission_in_documents_rejected_state(self):
+        """Příznak se nastaví i mimo stav ENDED (DOCUMENTS_REJECTED)."""
+        self._set_practice_end_date(16)
+        self.sp.workflow_state = StudentPracticeWorkflowState.DOCUMENTS_REJECTED
+        self.sp.save(update_fields=["workflow_state"])
+
+        response = self._upload_pdf()
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.contract_doc.refresh_from_db()
+        self.assertTrue(self.contract_doc.late_submission)
+
+    def test_documentation_deadline_respects_system_settings(self):
+        """Změna lhůty v SystemSettings se projeví při vyhodnocení."""
+        from django.core.cache import cache
+
+        from api.models import SystemSettings
+
+        cache.clear()
+        settings = SystemSettings.get_solo()
+        settings.documentation_deadline_days = 20
+        with self.captureOnCommitCallbacks(execute=True):
+            settings.save()
+        self._set_practice_end_date(16)
+
+        response = self._upload_pdf()
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.contract_doc.refresh_from_db()
+        self.assertFalse(self.contract_doc.late_submission)
 
 
 class RejectionReasonTests(TestCase):

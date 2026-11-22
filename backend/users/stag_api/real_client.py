@@ -75,13 +75,15 @@ class RealStagClient(StagDataProvider):
                 timeout=(2, 5),
                 headers={"Accept": "application/json"},
             )
-            if response.status_code == 200:
-                data = response.json()
-                return data.get("predmetStudenta", [])
         except requests.RequestException:
-            pass
-
-        return []
+            raise StagUnreachableError()
+        if response.status_code != 200:
+            raise StagUnreachableError()
+        try:
+            data = response.json()
+        except ValueError:
+            raise StagUnreachableError()
+        return data.get("predmetStudenta", []) if isinstance(data, dict) else []
 
     def get_teacher_subjects(self, ticket: str, ucit_idno: str):
         url = f"{settings.STAG_WS_URL}/services/rest2/predmety/getPredmetyByUcitel"
@@ -101,13 +103,15 @@ class RealStagClient(StagDataProvider):
                 timeout=(2, 5),
                 headers={"Accept": "application/json"},
             )
-            if response.status_code == 200:
-                data = response.json()
-                return data.get("predmetUcitele", [])
         except requests.RequestException:
-            pass
-
-        return []
+            raise StagUnreachableError()
+        if response.status_code != 200:
+            raise StagUnreachableError()
+        try:
+            data = response.json()
+        except ValueError:
+            raise StagUnreachableError()
+        return data.get("predmetUcitele", []) if isinstance(data, dict) else []
 
     def get_student_info(self, ticket: str, os_cislo: str) -> dict[str, Any]:
         url = f"{settings.STAG_WS_URL}/services/rest2/student/getStudentInfo"

@@ -51,6 +51,15 @@ class SystemSettings(SingletonModel):
         validators=_DAYS_VALIDATORS,
         help_text="Po kolika dnech čekání na schválení se praxe zobrazí na dashboardu jako zaseknutá (1–365 dní).",
     )
+    documentation_deadline_days = models.PositiveSmallIntegerField(
+        "Lhůta odevzdání dokumentace (dny)",
+        default=15,
+        validators=_DAYS_VALIDATORS,
+        help_text=(
+            "Počet dnů po ukončení praxe, do kdy se odevzdává závěrečná dokumentace; "
+            "později nahraný dokument se označí jako odevzdaný po termínu (1–365 dní)."
+        ),
+    )
     max_upload_size = models.PositiveIntegerField(
         "Maximální velikost nahrávaného souboru (B)",
         default=10 * MB,

@@ -747,8 +747,13 @@ class Bl03CancellationRequestTests(BL03FixtureMixin, TestCase):
 
 
 class Bl03RepairLoopTests(BL03FixtureMixin, TestCase):
-    def _dr_sp(self, practice=None):
+    def _dr_sp(self, practice=None, *, contracted=False):
         sp = self.make_sp(self.owner_student, practice=practice, state=StudentPracticeWorkflowState.DOCUMENTS_REJECTED)
+        if contracted:
+            # Rozhodnutí 4B: smyčka po ukončení pozná zasmluvněnou praxi podle
+            # approval_status=APPROVED (fixture jinak vytváří PENDING).
+            StudentPractice.objects.filter(pk=sp.pk).update(approval_status=ApprovalStatus.APPROVED)
+            sp.refresh_from_db()
         doc = self.make_doc(sp, doc_type=DocumentType.CONTRACT, status=DocumentStatus.REJECTED)
         return sp, doc
 
@@ -775,7 +780,7 @@ class Bl03RepairLoopTests(BL03FixtureMixin, TestCase):
         self.assertEqual(doc.status, DocumentStatus.PENDING)
 
     def test_reviewer_approves_final_docs_to_ended(self):
-        sp, doc = self._dr_sp()
+        sp, doc = self._dr_sp(contracted=True)
         self.assertEqual(self._upload(doc).status_code, 201)
         # finding 5: nejdřív review schválí opravený dokument (state13 precondition)
         self.client.force_authenticate(user=self.garant)
@@ -808,7 +813,7 @@ class Bl03RepairLoopTests(BL03FixtureMixin, TestCase):
 
     def test_repair_loop_is_unlimited(self):
         """Dvě plná kola oprav → review pokaždé rozhodne; smyčka nekončí."""
-        sp, doc = self._dr_sp()
+        sp, doc = self._dr_sp(contracted=True)
         for round_no in range(2):
             self.assertEqual(self._upload(doc).status_code, 201)
             sp.refresh_from_db()
@@ -954,7 +959,7 @@ class Bl03RepairLoopTests(BL03FixtureMixin, TestCase):
         Dřívější varianta vyžadovala APPROVED u VŠECH připojených dokumentů;
         nyní PENDING contract/content postup neblokuje, rozhoduje FEEDBACK.
         """
-        sp, doc = self._dr_sp()
+        sp, doc = self._dr_sp(contracted=True)
         self.assertEqual(self._upload(doc).status_code, 201)
         sp.refresh_from_db()
         self.assertEqual(sp.workflow_state, StudentPracticeWorkflowState.DOCUMENTS_RESUBMITTED)
@@ -1024,6 +1029,8 @@ class Bl03RepairLoopTests(BL03FixtureMixin, TestCase):
         FEEDBACK: PENDING oprava blokuje postup (400, nulová mutace/notifikace);
         až review schválí opravený doklad, postup projde."""
         sp = self.make_sp(self.owner_student, state=StudentPracticeWorkflowState.DOCUMENTS_REJECTED)
+        StudentPractice.objects.filter(pk=sp.pk).update(approval_status=ApprovalStatus.APPROVED)
+        sp.refresh_from_db()
         self.make_doc(sp, doc_type=DocumentType.CONTRACT, status=DocumentStatus.APPROVED)  # staré schválení
         rejected_feedback = self.make_doc(sp, doc_type=DocumentType.FEEDBACK, status=DocumentStatus.REJECTED)
 
@@ -1060,8 +1067,8 @@ class Bl03RepairLoopTests(BL03FixtureMixin, TestCase):
         )
         self.assertEqual(reviewed.status_code, 200)
 
-        advance = self.transition(self.garant, sp, StudentPracticeWorkflowState.ENDED)
-        self.assertEqual(advance.status_code, 200)
+        # Rozhodnutí 4B: praxe už byla zasmluvněná a FEEDBACK je schválený →
+        # review sám vrátí praxi do ENDED (bez ručního přechodu).
         sp.refresh_from_db()
         self.assertEqual(sp.workflow_state, StudentPracticeWorkflowState.ENDED)
 
@@ -1074,6 +1081,8 @@ class Bl03RepairLoopTests(BL03FixtureMixin, TestCase):
         do ENDED neprojde.
         """
         sp = self.make_sp(self.owner_student, state=StudentPracticeWorkflowState.DOCUMENTS_REJECTED)
+        StudentPractice.objects.filter(pk=sp.pk).update(approval_status=ApprovalStatus.APPROVED)
+        sp.refresh_from_db()
         contract = self.make_doc(sp, doc_type=DocumentType.CONTRACT, status=DocumentStatus.REJECTED)
         content = self.make_doc(sp, doc_type=DocumentType.CONTENT, status=DocumentStatus.REJECTED)
 

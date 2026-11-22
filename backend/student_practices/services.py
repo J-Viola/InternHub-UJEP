@@ -1,6 +1,6 @@
 import io
 import logging
-from datetime import date
+from datetime import date, datetime, time, timedelta
 
 from django.db import IntegrityError, transaction
 from django.utils import timezone
@@ -13,6 +13,7 @@ from templates.documents.feedback_generator import FeedbackGenerator
 from templates.documents.report_generator import ReportGenerator
 
 from api.helpers import can_manage_practice
+from api.models import SystemSettings
 from practices.models import Practice, PracticeWorkflowState, ProgressStatus
 from student_practices.locking import lock_document, lock_student_practice, retry_on_deadlock
 from student_practices.messages import StudentPracticeMessages
@@ -49,10 +50,128 @@ def _enter_contracted(sp, actor=None):
     return sp
 
 
+def _notify_contracted(sp, actor):
+    """Notifikace studentovi o zasmluvnění + organizaci o alokaci studenta.
+
+    Společná pro potvrzení přijetí smlouvy i schválení smluvního dokumentu.
+    """
+    practice_title = sp.practice.title if sp.practice else "N/A"
+    if sp.user:
+        NotificationService.create_notification(
+            recipient=sp.user,
+            verb="APPLICATION_CONTRACTED",
+            message=f"Smlouva k praxi '{practice_title}' byla potvrzena.",
+            actor=actor,
+            target=sp,
+            notification_type=NotificationType.SUCCESS,
+        )
+    NotificationService.notify_org_allocation(sp)
+
+
+CONTRACT_BLOCKED_DETAILS = {
+    "AXES_INCOMPLETE": "Přijetí smlouvy zaznamenáno, praxe čeká na schválení organizací.",
+    "CONTRACT_NOT_APPROVED": "Přijetí smlouvy zaznamenáno, smlouva ještě není nahraná a schválená.",
+}
+
+DOCUMENT_REVIEW_BLOCKED_DETAILS = {
+    "AXES_INCOMPLETE": "Smlouva byla schválena, praxe ale čeká na schválení organizací.",
+    "CAPACITY_FULL": "Smlouva byla schválena, kapacita partnera je ale plně obsazena.",
+    "OTHER_DOCUMENTS_REJECTED": "Oprava nepostoupila – jiný dokument je stále zamítnutý.",
+}
+
+
+def _is_school_actor(actor) -> bool:
+    """Školní aktér (garant/pedagog) nebo admin — smí zadat datum přijetí smlouvy."""
+    return isinstance(actor, ProfessorUser) or bool(getattr(actor, "is_superuser", False) or getattr(actor, "is_staff", False))
+
+
+def _contract_received_datetime(received_date):
+    """Datum fyzického přijetí → aware datetime na začátku dne v lokální TZ."""
+    return timezone.make_aware(datetime.combine(received_date, time.min))
+
+
+def _contract_blocked_reason(sp):
+    """Důvod, proč potvrzení smlouvy nevede do CONTRACTED (None = jde)."""
+    if not required_approval_axes_hold(sp):
+        return "AXES_INCOMPLETE"
+    if not contract_document_is_approved(sp):
+        return "CONTRACT_NOT_APPROVED"
+    return None
+
+
+def _can_auto_approve_contract(sp, actor) -> bool:
+    """Školní potvrzení má ve AWAITING_DOCUMENTS smlouvu ještě schválit."""
+    return (
+        sp.workflow_state == StudentPracticeWorkflowState.AWAITING_DOCUMENTS
+        and _is_school_actor(actor)
+        and sp.contract_document is not None
+        and bool(sp.contract_document.document)
+        and sp.contract_document.status == DocumentStatus.PENDING
+    )
+
+
+def _confirm_result(sp, detail, blocked_reason):
+    """Jednotná odpověď confirm-contract."""
+    return {
+        "detail": detail,
+        "contract_received_date": sp.contract_received_date.isoformat() if sp.contract_received_date else None,
+        "workflow_state": sp.workflow_state.name if sp.workflow_state else None,
+        "blocked_reason": blocked_reason,
+    }
+
+
+def _approve_contract_document_for_confirm(document, student_practice, actor) -> None:
+    """Schválí nahraný smluvní dokument při potvrzení přijetí smlouvy.
+
+    Stejné vedlejší efekty jako review dokumentu (e-mail + in-app notifikace
+    studentovi + ActionLog DOCUMENT_REVIEW).
+    """
+    document.status = DocumentStatus.APPROVED
+    document.review_note = "Smlouva přijata spolu s potvrzením přijetí smlouvy."
+    document.save(update_fields=["status", "review_note"])
+
+    transaction.on_commit(lambda: EmailService.notify_student_document_review(document))
+    transaction.on_commit(
+        lambda: NotificationService.create_notification(
+            recipient=student_practice.user,
+            verb="DOCUMENT_REVIEWED",
+            message=f"Váš dokument '{document.document_type.name.lower()}' k praxi " f"'{student_practice.practice.title}' byl schválen.",
+            actor=actor,
+            target=document,
+            notification_type=NotificationType.SUCCESS,
+        )
+    )
+    ActionLogService.log(
+        user=actor,
+        action_type=ActionLogType.DOCUMENT_REVIEW,
+        object_type="UploadedDocument",
+        object_id=document.pk,
+        description=f"Dokument {document.document_type} schválen aktérem #{actor.pk}",
+    )
+
+
 def _record_cancelled_from_state(sp):
     """Uložit původní stav storna pouze při prvním zápisu."""
     if sp.cancelled_from_state is None:
         sp.cancelled_from_state = sp.workflow_state
+
+
+def is_late_submission(sp) -> bool:
+    """True, pokud je dokument nahrán po lhůtě odevzdání dokumentace.
+
+    Lhůta se počítá od ukončení praxe (``practice.end_date``, fallback
+    ``sp.end_date``) a platí v jakémkoli stavu přihlášky.
+    """
+    if sp is None:
+        return False
+    practice = sp.practice if sp.practice_id else None
+    end_date = practice.end_date if practice else None
+    if end_date is None:
+        end_date = sp.end_date
+    if end_date is None:
+        return False
+    deadline_days = SystemSettings.get_solo().documentation_deadline_days
+    return timezone.localdate() > end_date + timedelta(days=deadline_days)
 
 
 SP_TRANSITIONS = {
@@ -391,7 +510,9 @@ def _check_transition_role(actor, from_state, to_state, sp) -> None:
     - StudentUser:     only DOCUMENTS_REJECTED→AWAITING_DOCUMENTS, CONTENT_REJECTED→AWAITING_CONTENT_APPROVAL
                        — a POUZE na vlastní přihlášce (ownership guard, BE-015)
     - OrganizationUser (employer): only from PRELIMINARY_APPROVED → AWAITING_CONTRACT / CONTRACTED / REJECTED
-    - Garant/Professor (VY/VK role): all remaining transitions
+    - Garant/Professor (VY/VK role): all remaining transitions except
+                       PRELIMINARY_APPROVED → AWAITING_CONTRACT (rozhodnutí 6:
+                       krok schvaluje organizace); zamítnutí zde zůstává povoleno
     - Admin/superuser: any transition
 
     Raises ValueError if the actor is not authorized.
@@ -437,9 +558,17 @@ def _check_transition_role(actor, from_state, to_state, sp) -> None:
     # Garant / Professor with VY or VK role — all remaining transitions
     if isinstance(actor, ProfessorUser):
         stag_role = getattr(actor, "stag_role", None)
-        if stag_role and stag_role.role.lower() in (StagRoleEnum.VY, StagRoleEnum.VK):
-            return
-        if getattr(actor, "is_garant_praxe", False):
+        is_stag_vy_vk = bool(stag_role and stag_role.role.lower() in (StagRoleEnum.VY, StagRoleEnum.VK))
+        if is_stag_vy_vk or getattr(actor, "is_garant_praxe", False):
+            # Rozhodnutí 6 (TC-13-07): krok PRELIMINARY_APPROVED →
+            # AWAITING_CONTRACT je „kontrola přihlášky organizací“ — garant
+            # ani pedagog ho nesmí provést za organizaci. Ostatní přechody
+            # garanta (včetně zamítnutí v PRELIMINARY_APPROVED) zůstávají.
+            if (
+                from_state == StudentPracticeWorkflowState.PRELIMINARY_APPROVED
+                and to_state == StudentPracticeWorkflowState.AWAITING_CONTRACT
+            ):
+                raise ValueError("Přihlášku v tomto stavu schvaluje organizace.")
             return
 
     # Any other authenticated user (incl. staff without VY/VK) — deny
@@ -517,12 +646,16 @@ class StudentPracticeService:
     @staticmethod
     @retry_on_deadlock
     @transaction.atomic
-    def transition_student_practice_state(sp, target_state, actor, reason=None):
+    def transition_student_practice_state(sp, target_state, actor, reason=None, check_role=True):
         """
         Transition a StudentPractice through the workflow state machine.
 
         Validates the transition against SP_TRANSITIONS, applies side effects
         (approval flags, approval/progress statuses), and logs the action.
+
+        ``check_role=False`` používají interní automatické posuny po již
+        autorizovaném review dokumentu (review smí i vyučující předmětu bez
+        VY/VK); ostatní guardy, ActionLog i notifikace zůstávají.
         """
         # Refetch with row lock to prevent race conditions
         sp = lock_student_practice(sp.pk)
@@ -533,7 +666,7 @@ class StudentPracticeService:
             raise ValueError(StudentPracticeMessages.CANCELLED_CANNOT_MODIFY)
 
         # Role-based authorization check (K1)
-        if sp.workflow_state is not None:
+        if check_role and sp.workflow_state is not None:
             _check_transition_role(actor, sp.workflow_state, target_state, sp)
 
         # Only allow initialization from None to APPLIED
@@ -549,7 +682,8 @@ class StudentPracticeService:
                 raise PermissionDenied("Inicializace cizí přihlášky není povolena.")
             # action role: studenti (opravné páry) ani organizace null→APPLIED
             # nesmí; škola/admin smí (vlastní scope ověřen výše).
-            _check_transition_role(actor, None, target_state, sp)
+            if check_role:
+                _check_transition_role(actor, None, target_state, sp)
 
         allowed = get_transitions_matrix(sp).get(sp.workflow_state)
         if sp.workflow_state is not None and allowed is None:
@@ -1405,6 +1539,135 @@ class StudentPracticeService:
     @staticmethod
     @retry_on_deadlock
     @transaction.atomic
+    def confirm_contract(sp_pk, actor, received_date=None) -> dict:
+        """
+        Potvrzení přijetí smlouvy (TC-08-01, rozhodnutí 2A).
+
+        Zachovává dosavadní pravidla: idempotence stejné osy, jen
+        předkontrakční zdrojové stavy, storno guard, zápis VLASTNÍ osy
+        aktéra (T1/C06-A) a A-11 (bez schválené smlouvy žádný CONTRACTED).
+        Navíc školní aktér může zadat datum fyzického přijetí smlouvy;
+        ve stavu AWAITING_DOCUMENTS tím zároveň schválí nahraný smluvní
+        dokument (A-11 zůstává: bez souboru se neschvaluje).
+        """
+        sp = lock_student_practice(sp_pk)
+
+        if sp.is_cancelled:
+            raise ValueError(StudentPracticeMessages.CANCELLED_CANNOT_MODIFY)
+
+        _assert_no_pending_cancellation(sp)
+
+        # Datum smí zadat jen škola (garant/pedagog/admin) — nikdy student
+        # ani organizace. Validace vůči budoucnosti a datu přihlášky.
+        if received_date is not None:
+            if not _is_school_actor(actor):
+                raise ValueError("Datum přijetí smlouvy může zadat jen garant.")
+            if received_date > timezone.localdate():
+                raise ValueError("Datum přijetí smlouvy nesmí být v budoucnosti.")
+            if sp.application_date and received_date < sp.application_date:
+                raise ValueError("Datum přijetí smlouvy nesmí být před podáním přihlášky.")
+
+        # T2b (finding 6): opakování potvrzení je 200 no-op jen tehdy, když je
+        # praxe už CONTRACTED nebo aktér opravdu nemá co dělat (vlastní osa
+        # hotová, brána zavřená a žádný dokument ke schválení). Školní
+        # potvrzení ve AWAITING_DOCUMENTS s nahranou smlouvou má co dělat
+        # (schválí dokument), takže idempotence nesmí přijít dřív než review.
+        if sp.workflow_state == StudentPracticeWorkflowState.CONTRACTED:
+            return _confirm_result(sp, "Potvrzení již bylo zaznamenáno — opakované potvrzení je idempotentní.", None)
+
+        # T2b: potvrzení jen z pre-kontrakčních stavů — AWAITING_CONTRACT,
+        # u externí praxe i APPLIED a CONTENT_APPROVED (externí cesta).
+        # A-03: organizace potvrzuje i po nahrání smlouvy (AWAITING_DOCUMENTS) — BP, krok 5.
+        allowed_source_states = {StudentPracticeWorkflowState.AWAITING_CONTRACT, StudentPracticeWorkflowState.AWAITING_DOCUMENTS}
+        if sp.practice is not None and sp.practice.is_external:
+            allowed_source_states.add(StudentPracticeWorkflowState.APPLIED)
+            allowed_source_states.add(StudentPracticeWorkflowState.CONTENT_APPROVED)
+        if sp.workflow_state not in allowed_source_states:
+            state_name = sp.workflow_state.name if sp.workflow_state else "None"
+            raise ValueError(f"Potvrzení smlouvy je povoleno pouze z předkontrakčních stavů (aktuálně {state_name}).")
+
+        if isinstance(actor, OrganizationUser):
+            own_axis_done = sp.employer_approved
+        elif isinstance(actor, StudentUser):
+            own_axis_done = sp.contract_received_date is not None
+        else:
+            own_axis_done = sp.school_approved
+
+        can_advance = required_approval_axes_hold(sp) and contract_document_is_approved(sp)
+        if own_axis_done and not can_advance and not _can_auto_approve_contract(sp, actor):
+            # Explicitní datum školního aktéra přepíše i dřívější automatické
+            # datum, dokud praxe není CONTRACTED (bez ActionLog/notifikace).
+            new_date = sp.contract_received_date
+            if received_date is not None:
+                new_date = _contract_received_datetime(received_date)
+            elif new_date is None:
+                new_date = timezone.now()
+            if new_date != sp.contract_received_date:
+                sp.contract_received_date = new_date
+                sp.save(update_fields=["contract_received_date"])
+            blocked_reason = _contract_blocked_reason(sp)
+            return _confirm_result(sp, CONTRACT_BLOCKED_DETAILS[blocked_reason], blocked_reason)
+
+        # Datum fyzického přijetí: explicitní (jen škola) přepíše dřívější
+        # automatické datum, pokud praxe ještě není CONTRACTED (zdrojové
+        # stavy výše CONTRACTED vylučují). Bez data se chová jako dřív.
+        if received_date is not None:
+            sp.contract_received_date = _contract_received_datetime(received_date)
+        else:
+            _enter_contracted(sp, actor)
+
+        # Rozhodnutí 2A: ve AWAITING_DOCUMENTS školní potvrzení zároveň
+        # schválí NAHRANÝ a dosud NESCHVÁLENÝ (PENDING) smluvní dokument;
+        # bez souboru dokument neschvaluje (A-11) a stav zůstává.
+        if _can_auto_approve_contract(sp, actor):
+            _approve_contract_document_for_confirm(sp.contract_document, sp, actor)
+
+        # T1/C06-A (centrální helper): aktér zapíše JEN svou vlastní osu
+        # (OrganizationUser → employer; škola → school; student → receipt
+        # only, žádná osa); druhou osu může nastavit jen její vlastní role.
+        # D-1/F-28: externí praxi stačí školní osa + schválená smlouva.
+        record_own_approval_axis(sp, actor)
+
+        # Pořadí bran: osa → dokument → kapacita (kapacita jen při reálném vstupu do CONTRACTED).
+        blocked_reason = _contract_blocked_reason(sp)
+        if blocked_reason is None and sp.practice_id:
+            # Kapacitní kontrola při alokaci (select_for_update na praxi uvnitř transakce).
+            locked_practice = Practice.objects.select_for_update().get(pk=sp.practice_id)
+            _check_contract_capacity(locked_practice)
+
+        old_state = sp.workflow_state
+        if blocked_reason is None:
+            sp.workflow_state = StudentPracticeWorkflowState.CONTRACTED
+            sp.approval_status = ApprovalStatus.APPROVED
+        sp.save()
+
+        ActionLogService.log(
+            user=actor,
+            action_type=ActionLogType.APPROVE,
+            object_type="StudentPractice",
+            object_id=sp.student_practice_id,
+            description=f"Potvrzení přijetí smlouvy u SP #{sp.student_practice_id}",
+        )
+
+        if blocked_reason is None:
+            ActionLogService.log(
+                user=actor,
+                action_type=ActionLogType.STATE_TRANSITION,
+                object_type="StudentPractice",
+                object_id=sp.student_practice_id,
+                description=(
+                    f"Potvrzení přijetí smlouvy převedlo praxi ID {sp.student_practice_id}: "
+                    f"{old_state.name if old_state is not None else 'vytvoření'} -> {StudentPracticeWorkflowState.CONTRACTED.name}"
+                ),
+            )
+            _notify_contracted(sp, actor)
+
+        detail = CONTRACT_BLOCKED_DETAILS[blocked_reason] if blocked_reason else "Přijetí smlouvy bylo úspěšně potvrzeno."
+        return _confirm_result(sp, detail, blocked_reason)
+
+    @staticmethod
+    @retry_on_deadlock
+    @transaction.atomic
     def process_document_review(user, document_id: int, status_val: int, review_note: str = ""):
         """
         Allows a professor or admin to approve or reject a document.
@@ -1456,11 +1719,12 @@ class StudentPracticeService:
         #   - kterýkoli CONTRACT dokument REJECTED → DOCUMENTS_REJECTED (s rejection_reason)
         #   - všechny CONTRACT dokumenty APPROVED → CONTRACTED (NE auto-STARTED —
         #     STARTED řeší jen cron auto_start_end_practices dle data)
+        blocked_reason = None
         if document.document_type == DocumentType.CONTRACT:
             if status_val == DocumentStatus.REJECTED:
                 StudentPracticeService._apply_document_rejection_state(student_practice, user, review_note)
             elif status_val == DocumentStatus.APPROVED:
-                StudentPracticeService._apply_document_approval_state(student_practice, user)
+                blocked_reason = StudentPracticeService._apply_document_approval_state(student_practice, user)
         elif (
             document.document_type in (DocumentType.FEEDBACK, DocumentType.CONTENT)
             and student_practice.workflow_state == StudentPracticeWorkflowState.ENDED
@@ -1473,11 +1737,67 @@ class StudentPracticeService:
         ):
             # C19-B/T2c (finding 5): review zamítne opravený (ne-smluvní)
             # dokument → zpět do DOCUMENTS_RESUBMITTED→DOCUMENTS_REJECTED smyčky.
-            # APPROVED zde zůstává bez postupu — konečné rozhodnutí je výslovný
-            # transition s preconditionem schváleného dokumentu (explicit separation).
             StudentPracticeService._apply_document_rejection_state(student_practice, user, review_note)
 
-        return document
+        # Rozhodnutí 4B (TC-15-07): schválení opravy v DOCUMENTS_RESUBMITTED
+        # vrací praxi automaticky tam, odkud smyčka přišla — do ENDED
+        # (závěrečná dokumentace), nebo do brány zasmluvnění (smlouva).
+        if student_practice.workflow_state == StudentPracticeWorkflowState.DOCUMENTS_RESUBMITTED and status_val == DocumentStatus.APPROVED:
+            blocked_reason = StudentPracticeService._apply_resubmitted_document_approval(student_practice, user, document) or blocked_reason
+
+        return document, blocked_reason
+
+    @staticmethod
+    @transaction.atomic
+    def _apply_resubmitted_document_approval(sp, actor, document):
+        """Rozhodnutí 4B: kam se praxe vrátí po schválení opravy dokumentu.
+
+        Větví se podle schváleného dokumentu, ne podle stavu praxe:
+        - CONTRACT: ještě nezasmluvněnou praxi vrátí do AWAITING_DOCUMENTS
+          a hned spustí bránu zasmluvnění; u již zasmluvněné praxe jen
+          nesmí zůstat viset (se schváleným FEEDBACK → ENDED).
+        - FEEDBACK/CONTENT: u zasmluvněné praxe se schváleným FEEDBACK → ENDED.
+
+        Automatické posuny neověřují roli aktéra (review dokumentu už
+        autorizoval can_manage_practice; vyučující nemusí mít VY/VK).
+        Vrací ``blocked_reason`` z brány zasmluvnění, jinak None.
+        """
+        linked_docs = [doc for doc in (sp.contract_document, sp.content_document, sp.feedback_document) if doc is not None]
+        if not linked_docs:
+            return None
+        if any(doc.status == DocumentStatus.REJECTED for doc in linked_docs):
+            # Jiný připojený dokument je stále zamítnutý — praxe nemá kam
+            # postoupit, ale uživatel musí dostat důvod (ne tichý 200).
+            return "OTHER_DOCUMENTS_REJECTED"
+
+        sp = lock_student_practice(sp.pk)
+        if sp.workflow_state != StudentPracticeWorkflowState.DOCUMENTS_RESUBMITTED:
+            return None
+
+        was_contracted = sp.approval_status == ApprovalStatus.APPROVED
+        feedback_approved = sp.feedback_document is not None and sp.feedback_document.status == DocumentStatus.APPROVED
+
+        if document.document_type == DocumentType.CONTRACT:
+            if was_contracted:
+                # Smlouva se opravovala až po ukončení; se schváleným FEEDBACK
+                # vrať praxi do ENDED, jinak zůstává v review-pending.
+                if feedback_approved:
+                    StudentPracticeService.transition_student_practice_state(
+                        sp, StudentPracticeWorkflowState.ENDED, actor, check_role=False
+                    )
+                return None
+            if sp.contract_document is not None and sp.contract_document.status == DocumentStatus.APPROVED:
+                StudentPracticeService.transition_student_practice_state(
+                    sp, StudentPracticeWorkflowState.AWAITING_DOCUMENTS, actor, check_role=False
+                )
+                sp.refresh_from_db()
+                return StudentPracticeService._apply_document_approval_state(sp, actor)
+            return None
+
+        if document.document_type in (DocumentType.FEEDBACK, DocumentType.CONTENT):
+            if was_contracted and feedback_approved:
+                StudentPracticeService.transition_student_practice_state(sp, StudentPracticeWorkflowState.ENDED, actor, check_role=False)
+        return None
 
     @staticmethod
     @transaction.atomic
@@ -1544,17 +1864,20 @@ class StudentPracticeService:
         drží; jinak SP zůstává ve AWAITING_DOCUMENTS s vlastní osou
         zapsanou (cizí osu tento review nikdy nenastaví). Kapacita (T2a)
         běží pod stejným lockem. STARTED řeší jen cron auto_start_end_practices.
+
+        Vrací důvod nepostoupení: "AXES_INCOMPLETE", "CAPACITY_FULL",
+        nebo None (postoupeno / nic k řešení).
         """
         if sp.workflow_state != StudentPracticeWorkflowState.AWAITING_DOCUMENTS:
-            return
+            return None
         if not (sp.contract_document and sp.contract_document.status == DocumentStatus.APPROVED):
-            return
+            return None
 
         sp = lock_student_practice(sp.pk)
         if sp.is_cancelled or sp.workflow_state != StudentPracticeWorkflowState.AWAITING_DOCUMENTS:
-            return
+            return None
         if not (sp.contract_document and sp.contract_document.status == DocumentStatus.APPROVED):
-            return
+            return None
 
         # T1: zápis jen vlastní osy; bez požadovaných os → žádný postup,
         # žádná notifikace. Externí praxi stačí školní osa.
@@ -1565,7 +1888,7 @@ class StudentPracticeService:
                 "T1: SP %s zůstává ve AWAITING_DOCUMENTS — chybí požadovaná schvalovací osa (review nepostupuje).",
                 sp.student_practice_id,
             )
-            return
+            return "AXES_INCOMPLETE"
 
         # T2a/BE-005: alokace MUSÍ projít kapacitní kontrolou (select_for_update
         # na praxi uvnitř transakce). Při plné kapacitě se přechod NEPROVEDE —
@@ -1579,7 +1902,7 @@ class StudentPracticeService:
                     "CAPACITY_FULL: schválení smlouvy nepřevedlo SP %s na CONTRACTED (kapacita naplněna).",
                     sp.student_practice_id,
                 )
-                return
+                return "CAPACITY_FULL"
 
         old_state = sp.workflow_state
         sp.workflow_state = StudentPracticeWorkflowState.CONTRACTED
@@ -1598,18 +1921,8 @@ class StudentPracticeService:
             ),
         )
 
-        practice_title = sp.practice.title if sp.practice else "N/A"
-        if sp.user:
-            NotificationService.create_notification(
-                recipient=sp.user,
-                verb="APPLICATION_CONTRACTED",
-                message=f"Smlouva k praxi '{practice_title}' byla potvrzena.",
-                actor=actor,
-                target=sp,
-                notification_type=NotificationType.SUCCESS,
-            )
-        # alokace studenta → notifikace organizaci (in-app + e-mail)
-        NotificationService.notify_org_allocation(sp)
+        _notify_contracted(sp, actor)
+        return None
 
     @staticmethod
     @retry_on_deadlock

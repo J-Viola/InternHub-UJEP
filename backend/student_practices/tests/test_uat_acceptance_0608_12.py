@@ -508,12 +508,9 @@ class UAT08ContractTests(UATFixtureMixin, TestCase):
         """TC-08-01: potvrzení přijetí smlouvy → CONTRACTED + uložené datum.
 
         A-11: do CONTRACTED se jde jen se schváleným smluvním dokumentem;
-        employer osa je v UAT scénáři již potvrzena organizací.
-
-        ODCHYLKA: UAT popisuje ruční zadání data fyzického přijetí smlouvy.
-        API ``confirm-contract`` žádné datum v payloadu nepřijímá — uloží
-        serverový čas prvního potvrzení do ``contract_received_date``.
-        Test proto ověřuje skutečné chování (datum je vyplněné serverem).
+        employer osa je v UAT scénáři již potvrzena organizací. Garant zadává
+        datum fyzického přijetí smlouvy v payloadu a student dostane
+        notifikaci o zasmluvnění.
         """
         practice = self.make_practice(title="UAT smlouva")
         sp = self.make_sp(
@@ -525,15 +522,27 @@ class UAT08ContractTests(UATFixtureMixin, TestCase):
         approve_contract_document(sp)
         sp.refresh_from_db()
         self.assertIsNone(sp.contract_received_date)
+        received = date.today() - timedelta(days=3)
 
         self.client.force_authenticate(user=self.garant)
-        response = self.client.post(f"/api/student-practices/{sp.student_practice_id}/confirm-contract/")
+        response = self.client.post(
+            f"/api/student-practices/{sp.student_practice_id}/confirm-contract/",
+            {"contract_received_date": received.isoformat()},
+            format="json",
+        )
 
         self.assertEqual(response.status_code, 200, response.data)
+        self.assertIsNone(response.data["blocked_reason"])
         sp.refresh_from_db()
         self.assertEqual(sp.workflow_state, StudentPracticeWorkflowState.CONTRACTED)
         self.assertIsNotNone(sp.contract_received_date)
+        self.assertEqual(timezone.localtime(sp.contract_received_date).date(), received)
         self.assertEqual(sp.approval_status, ApprovalStatus.APPROVED)
+        self.assertEqual(
+            Notification.objects.filter(recipient=self.student, verb="APPLICATION_CONTRACTED").count(),
+            1,
+            "Student měl dostat notifikaci o zasmluvnění.",
+        )
 
     def test_08_02_contract_overdue_flag_and_single_escalation_notification(self):
         """TC-08-02: prodlení → příznak SMLOUVA_PO_TERMINU a jedna eskalace.

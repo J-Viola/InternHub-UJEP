@@ -174,10 +174,12 @@ class StudentPracticeServiceTests(TestCase):
         )
 
         # 1b. PRELIMINARY_APPROVED → AWAITING_CONTRACT (shortcut CONTRACTED removed per 2.7)
+        # Rozhodnutí 6: tento krok (kontrola přihlášky organizací) smí jen
+        # organizace/admin — garant ho za organizaci provést nesmí.
         StudentPracticeService.transition_student_practice_state(
             sp,
             StudentPracticeWorkflowState.AWAITING_CONTRACT,
-            prof,
+            org_user,
             reason="test: PRELIMINARY_APPROVED -> AWAITING_CONTRACT",
         )
         sp.refresh_from_db()

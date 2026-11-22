@@ -586,7 +586,12 @@ def sync_stag_subjects_for_student(stag_ticket: str, osCislo: str, user: Student
 
     with transaction.atomic():
         client = get_stag_client()
-        items = client.get_student_subjects(stag_ticket, osCislo)
+        try:
+            items = client.get_student_subjects(stag_ticket, osCislo)
+        except StagUnreachableError:
+            # Výpadek STAGu není „žádné předměty“ — nic nedeaktivovat.
+            logger.warning("STAG nedostupný, synchronizace předmětů studenta %s přeskočena.", user.pk)
+            return
 
         valid_subject_codes = set()
 
@@ -659,7 +664,12 @@ def sync_stag_roles_for_teacher(stag_ticket: str, ucitIdno: str, user: Professor
 
     with transaction.atomic():
         client = get_stag_client()
-        items = client.get_teacher_subjects(stag_ticket, ucitIdno)
+        try:
+            items = client.get_teacher_subjects(stag_ticket, ucitIdno)
+        except StagUnreachableError:
+            # Výpadek STAGu není „žádné předměty“ — nic nedeaktivovat.
+            logger.warning("STAG nedostupný, synchronizace předmětů učitele %s přeskočena.", user.pk)
+            return
 
         valid_subject_codes = set()
 

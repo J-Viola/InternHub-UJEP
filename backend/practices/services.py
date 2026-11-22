@@ -3,7 +3,8 @@ import mimetypes
 from datetime import date
 
 from django.db import IntegrityError, transaction
-from django.db.models import Count, Q
+from django.db.models import Count, OuterRef, Q, Subquery
+from django.db.models.functions import Coalesce
 from django.utils import timezone
 from notifications.models import NotificationType
 from notifications.services import EmailService, NotificationService
@@ -26,7 +27,7 @@ from student_practices.models import (
 from student_practices.serializers import StudentPracticeSerializer
 from users.action_log import ActionLogService
 from users.constants import ActionLogType
-from users.models import ApprovalStatus
+from users.models import ActionLog, ApprovalStatus
 from users.services import get_user_department_ids
 
 PRACTICE_TRANSITIONS = {
@@ -262,24 +263,52 @@ class PracticeService:
             raise ValueError(error_msg)
 
     @staticmethod
+    def annotate_awaiting_contract_entered_at(queryset):
+        """
+        Anotuje čas vstupu do AWAITING_CONTRACT jedním subquery na ActionLog.
+
+        ``StudentPractice.contract_overdue`` pak anotaci použije a seznam
+        přihlášek nedělá dotaz na každý řádek (N+1). Používá se pro seznam
+        katedry i admin přehled.
+        """
+        awaiting_contract_transition = (
+            ActionLog.objects.filter(
+                object_type="StudentPractice",
+                object_id=OuterRef("student_practice_id"),
+                action_type=ActionLogType.STATE_TRANSITION,
+                action_description__contains="-> AWAITING_CONTRACT",
+            )
+            .order_by("-action_date")
+            .values("action_date")[:1]
+        )
+        return queryset.annotate(
+            awaiting_contract_entered_at=Coalesce(Subquery(awaiting_contract_transition), "updated_at"),
+        )
+
+    @staticmethod
     def get_practices_by_department(user):
         dept_ids = get_user_department_ids(user)
 
         if not dept_ids:
             return None
 
-        # Ongoing/Approved student practices (actual internships)
-        approved_student_practices = StudentPractice.objects.filter(
-            practice__subject__department_id__in=dept_ids,
-            practice__is_cancelled=False,
-            approval_status=ApprovalStatus.APPROVED,
-        ).select_related(
-            "user",
-            "practice",
-            "practice__subject",
-            "practice__subject__department",
-            "practice__employer",
-            "practice__contact_user",
+        # Všechny nestornované přihlášky katedry (rozhodnutí 3): garant musí
+        # vidět i přihlášky čekající na zasmluvnění/dokumenty a zamítnuté,
+        # shodně s admin endpointem. Filtr approval_status=APPROVED by ukázal
+        # jen CONTRACTED a dál.
+        approved_student_practices = PracticeService.annotate_awaiting_contract_entered_at(
+            StudentPractice.objects.filter(
+                practice__subject__department_id__in=dept_ids,
+                practice__is_cancelled=False,
+                is_cancelled=False,
+            ).select_related(
+                "user",
+                "practice",
+                "practice__subject",
+                "practice__subject__department",
+                "practice__employer",
+                "practice__contact_user",
+            )
         )
 
         to_approve_offers = Practice.objects.filter(

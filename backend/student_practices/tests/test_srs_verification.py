@@ -167,7 +167,8 @@ class DualChannelNotificationTests(SRSFixture):
 
     def test_practice_deadline_urgency_emails_and_notifies_in_app(self):
         self.make_sp(State.APPLIED, start=date.today() + timedelta(days=14))
-        call_command("notify_practice_deadlines")
+        with self.captureOnCommitCallbacks(execute=True):
+            call_command("notify_practice_deadlines")
         self.assert_dual_channel("PRACTICE_START_URGENCY", self.student)
 
     def test_overdue_contract_emails_and_notifies_in_app(self):
@@ -179,7 +180,8 @@ class DualChannelNotificationTests(SRSFixture):
     def test_credit_alert_emails_and_notifies_garant_in_app(self):
         sp = self.make_sp(State.ENDED)
         StudentPractice.objects.filter(pk=sp.pk).update(updated_at=timezone.now() - timedelta(days=20))
-        call_command("notify_practice_deadlines")
+        with self.captureOnCommitCallbacks(execute=True):
+            call_command("notify_practice_deadlines")
         self.assert_dual_channel("CREDIT_ALERT_GARANT", self.garant)
 
 

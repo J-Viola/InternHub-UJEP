@@ -30,6 +30,12 @@ import ErrorState from "@components/core/Feedback/ErrorState";
 import Timeline from "@components/Student/Timeline";
 import usePolling, { POLLING_INTERVAL_MS } from "@hooks/usePolling";
 
+const todayIsoDate = () => {
+  const d = new Date();
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+};
+
 export default function PraxeDetailPage() {
   const { id } = useParams();
   const [popUp, setPopUp] = useState(false);
@@ -47,6 +53,8 @@ export default function PraxeDetailPage() {
   const [entity, setEntity] = useState(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
+  // TC-08-01: datum fyzického přijetí smlouvy (školní aktér).
+  const [contractReceivedDate, setContractReceivedDate] = useState(todayIsoDate);
   const [timelineRefreshKey, setTimelineRefreshKey] = useState(0);
   const fetchSequence = useRef(0);
   const inFlightFetch = useRef(null);
@@ -164,8 +172,14 @@ export default function PraxeDetailPage() {
     }
 
     try {
-      await documentAPI.reviewDocument(documentId, status, note);
-      addMessage("Dokument byl úspěšně zkontrolován", "S");
+      const res = await documentAPI.reviewDocument(documentId, status, note);
+      // TC-13-07: review může být úspěšný, ale praxe nepostoupí (chybí osa
+      // organizace / plná kapacita) — uživatel dostane důvod varováním.
+      if (res?.blocked_reason) {
+        addMessage(res.detail, "W");
+      } else {
+        addMessage("Dokument byl úspěšně zkontrolován", "S");
+      }
       fetchData();
     } catch (error) {
       addMessage("Chyba při kontrole dokumentu", "E");
@@ -257,11 +271,22 @@ export default function PraxeDetailPage() {
   };
 
   const handleConfirmContract = async () => {
+    // Školní aktér zadává datum fyzického přijetí; student a organizace
+    // posílají jen potvrzení bez data (T1/A-11 beze změny).
+    const isSchoolActor = user.isDepartmentUser() || user.isAdmin();
     try {
       // T2b: potvrzení je idempotentní (opakování stejné osy = 200 no-op);
       // UI nabízí akci jen ve stavu AWAITING_CONTRACT, kde by jinde 400.
-      await studentpraticeAPI.confirmContract(id);
-      addMessage("Přijetí smlouvy bylo úspěšně potvrzeno", "S");
+      const res = await studentpraticeAPI.confirmContract(
+        id,
+        isSchoolActor ? contractReceivedDate : undefined,
+      );
+      if (res?.blocked_reason) {
+        // Přijetí zaznamenáno, ale praxe nepostoupila (chybí osa/dokument).
+        addMessage(res.detail, "W");
+      } else {
+        addMessage("Přijetí smlouvy bylo úspěšně potvrzeno", "S");
+      }
       fetchData();
     } catch (error) {
       addMessage(getApiErrorMessage(error, "Chyba při potvrzování přijetí smlouvy"), "E");
@@ -332,16 +357,6 @@ export default function PraxeDetailPage() {
   };
 
   // --- C19-B/T2c: review rozhoduje o DOCUMENTS_RESUBMITTED ---
-  const handleRepairApprove = async (targetState) => {
-    try {
-      await studentpraticeAPI.transitionStudentPractice(id, targetState, "");
-      addMessage("Rozhodnutí o dokumentech bylo zaznamenáno", "S");
-      fetchData();
-    } catch (error) {
-      addMessage(getApiErrorMessage(error, "Chyba při rozhodování o dokumentech"), "E");
-    }
-  };
-
   const openRepairPopup = (decision) => {
     setRepairDecision(decision);
     setRepairReason("");
@@ -367,6 +382,13 @@ export default function PraxeDetailPage() {
       addMessage(getApiErrorMessage(error, "Chyba při rozhodování o dokumentech"), "E");
     }
   };
+
+  // Rozhodnutí 6: krok PRELIMINARY_APPROVED → AWAITING_CONTRACT patří
+  // organizaci (nebo adminovi); škola v tomto stavu „Schválit“ nenabízí.
+  const schoolApprovalBlocked =
+    entity?.student_practice_status?.workflow_status === "PRELIMINARY_APPROVED" &&
+    !user?.isOrganizationUser() &&
+    !user?.isAdmin();
 
   return (
     <>
@@ -503,7 +525,7 @@ export default function PraxeDetailPage() {
             <ContainerForEntity property="pl-8 pr-8 pt-4 pb-4 mb-2">
               <Container property="bg-yellow-50 border-l-4 border-yellow-400 p-4 rounded-r-lg shadow-sm">
                 <Paragraph property="text-yellow-800 font-medium">
-                  {"Opravené dokumenty byly nahrány a čekají na kontrolu garantem. Schválení provede garant nebo škola."}
+                  {"Opravené dokumenty byly nahrány a čekají na kontrolu garantem. Garant opravu schválí u dokumentu v panelu dokumentů; zamítnutí vrátí praxi k další opravě."}
                 </Paragraph>
               </Container>
             </ContainerForEntity>
@@ -608,10 +630,16 @@ export default function PraxeDetailPage() {
                   {entity?.title}
                 </Headings>
                 {entity?.student_practice_status?.workflow_status && (
-                  <Container property="mt-2">
+                  <Container property="mt-2 flex flex-wrap items-center gap-2">
                     <StateBadge
                       status={entity.student_practice_status.workflow_status}
                     />
+                    {/* TC-08-02 / bod 4: praxe čeká na zasmluvnění po termínu. */}
+                    {entity.student_practice_status.contract_overdue && (
+                      <Container property="bg-red-500 text-white px-2 py-0.5 rounded text-[10px] font-black uppercase tracking-wider">
+                        {"Smlouva po termínu"}
+                      </Container>
+                    )}
                   </Container>
                 )}
                 <Container property={"flex flex-row gap-2 mt-2"}>
@@ -764,23 +792,13 @@ export default function PraxeDetailPage() {
                 </Container>
               )}
 
-              {/* REVIEW OPRAVNÝCH DOKUMENTŮ - DOCUMENTS_RESUBMITTED (C19-B/T2c) */}
+              {/* REVIEW OPRAVNÝCH DOKUMENTŮ - DOCUMENTS_RESUBMITTED (C19-B/T2c)
+                  Schválení opravy provádí garant u dokumentu (rozhodnutí 4B);
+                  zde zůstává jen zamítnutí opravy a admin terminální REJECTED. */}
               {entity?.student_practice_status?.workflow_status ===
                 "DOCUMENTS_RESUBMITTED" &&
                 canReviewResubmittedDocuments(user) && (
                   <Container property="flex flex-wrap gap-4 justify-end">
-                    <Button
-                      variant="greenSmall"
-                      onClick={() => handleRepairApprove(5)}
-                    >
-                      {"Schválit opravu (Ukončeno)"}
-                    </Button>
-                    <Button
-                      variant="blueSmall"
-                      onClick={() => handleRepairApprove(8)}
-                    >
-                      {"Schválit opravu (kontrola dokumentů)"}
-                    </Button>
                     <Button
                       variant="red"
                       onClick={() => openRepairPopup("reject")}
@@ -846,7 +864,21 @@ export default function PraxeDetailPage() {
                   "AWAITING_DOCUMENTS",
                   ...(entity?.is_external ? ["CONTENT_APPROVED"] : []),
                 ].includes(entity?.student_practice_status?.workflow_status)) && (
-                  <Container property="flex gap-4 justify-end">
+                  <Container property="flex flex-wrap gap-4 justify-end items-end">
+                    {/* TC-08-01: datum fyzického přijetí smlouvy zadává jen škola. */}
+                    {(user.isDepartmentUser() || user.isAdmin()) && (
+                      <label className="flex flex-col text-sm text-gray-700">
+                        {"Datum přijetí smlouvy"}
+                        <input
+                          type="date"
+                          aria-label={"Datum přijetí smlouvy"}
+                          value={contractReceivedDate}
+                          max={todayIsoDate()}
+                          onChange={(e) => setContractReceivedDate(e.target.value)}
+                          className="mt-1 p-2 border border-gray-300 rounded-lg text-sm"
+                        />
+                      </label>
+                    )}
                     <Button
                       variant="greenSmall"
                       onClick={handleConfirmContract}
@@ -910,9 +942,13 @@ export default function PraxeDetailPage() {
               <PopUpCon
                 onClose={handlePopUp}
                 title={"Správa přihlášky"}
-                text={`Chcete schválit nebo zamítnout přihlášku studenta ${entity?.student_practice_status?.student_info
-                    ?.full_name}?`}
-                onSubmit={handleApprove}
+                text={
+                  schoolApprovalBlocked
+                    ? `Přihlášku studenta ${entity?.student_practice_status?.student_info?.full_name} v tomto stavu schvaluje organizace.`
+                    : `Chcete schválit nebo zamítnout přihlášku studenta ${entity?.student_practice_status?.student_info?.full_name}?`
+                }
+                // Rozhodnutí 6: škola nesmí schválit PRELIMINARY_APPROVED za organizaci.
+                onSubmit={schoolApprovalBlocked ? undefined : handleApprove}
                 onSubmitText={"Schválit"}
                 onReject={handleReject}
                 onRejectText={"Zamítnout"}

@@ -148,6 +148,7 @@ class ScenarioBuilder:
             "contact_user": self._get_or_create_employer()[1],
             "mentor_name": "E2E Mentor",
             "contact_email": "mentor@e2e.test",
+            "city": employer_profile.city,
         }
         defaults.update(kwargs)
         practice, _ = Practice.objects.get_or_create(

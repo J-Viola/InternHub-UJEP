@@ -22,13 +22,17 @@ class StagDataProvider(Protocol):
 
     def get_student_subjects(self, ticket: str, os_cislo: str) -> list[dict[str, Any]]:
         """
-        Returns list of subjects for a student.
+        Returns list of subjects for a student (current academic year). Raises
+        StagUnreachableError when STAG fails, so the caller can skip the sync
+        instead of treating the failure as "no subjects".
         """
         ...
 
     def get_teacher_subjects(self, ticket: str, ucit_idno: str) -> list[dict[str, Any]]:
         """
-        Returns list of subjects for a teacher.
+        Returns list of subjects for a teacher (current academic year). Raises
+        StagUnreachableError when STAG fails, so the caller can skip the sync
+        instead of treating the failure as "no subjects".
         """
         ...
 

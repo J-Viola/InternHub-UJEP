@@ -523,7 +523,9 @@ class StudentPractice(CancellationMixin, models.Model):
 
         Stáří ve stavu se počítá z ActionLog přechodu (STATE_TRANSITION do
         AWAITING_CONTRACT); pokud přechodový záznam není k dispozici (data
-        mimo state machine), používá se fallback ``updated_at``.
+        mimo state machine), používá se fallback ``updated_at``. Pokud je
+        instance anotovaná ``awaiting_contract_entered_at`` (seznam katedry),
+        použije se anotace a property nedělá dotaz navíc.
         """
         from django.utils import timezone
 
@@ -531,7 +533,9 @@ class StudentPractice(CancellationMixin, models.Model):
             return False
 
         overdue_days = SystemSettings.get_solo().practice_contract_overdue_days
-        entered_at = self._awaiting_contract_since()
+        entered_at = getattr(self, "awaiting_contract_entered_at", None)
+        if entered_at is None:
+            entered_at = self._awaiting_contract_since()
         if entered_at is None:
             return False
         return timezone.now() - entered_at > timedelta(days=overdue_days)

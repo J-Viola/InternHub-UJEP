@@ -5,12 +5,11 @@ import BackButton from "@core/Button/BackButton";
 import Paragraph from "@core/Text/Paragraph";
 import PopUpCon from "@core/Container/PopUpCon";
 import { useNabidkaAPI } from "@api/nabidka/nabidkaAPI";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import PraxeDepartmentEntity from "@components/Praxe/PraxeDepartmentEntity";
 import { useUser } from "@hooks/UserProvider";
 import { useMessage } from "@hooks/MessageContext";
 import { useApi } from "@hooks/useApi";
-import { daysSinceCzechDate, isOlderThan } from "@utils/dateUtils";
 import { useSubjectAPI } from "@api/subject/subjectAPI";
 import { getStateLabel } from "@core/StateBadge/StateBadge";
 
@@ -19,11 +18,21 @@ import getApiErrorMessage from "@utils/apiErrorUtils";
 const exportWorkflowStates = Array.from({ length: 14 }, (_, value) => value);
 
 const riskStyles = {
-    APPROVAL_STALLED: { label: "Zdlouhavé schvalování", classes: 'bg-amber-100 text-amber-900 border-amber-300' },
-    ENDED_NO_CREDIT: { label: "Ukončeno bez zápočtu déle než 14 dní", classes: 'bg-orange-100 text-orange-900 border-orange-300' },
-    OVERDUE_END: { label: "Po termínu ukončení", classes: 'bg-red-100 text-red-900 border-red-300' },
+    APPROVAL_STALLED: { label: () => "Zdlouhavé schvalování", classes: 'bg-amber-100 text-amber-900 border-amber-300' },
+    ENDED_NO_CREDIT: {
+        label: (stats) => `Ukončeno bez zápočtu déle než ${stats.credit_alert_days} dní`,
+        classes: 'bg-orange-100 text-orange-900 border-orange-300',
+    },
+    OVERDUE_END: { label: () => "Po termínu ukončení", classes: 'bg-red-100 text-red-900 border-red-300' },
+    MISSING_DOCUMENTS: { label: () => "Chybějící dokumenty / smlouva", classes: 'bg-amber-50 text-amber-900 border-amber-300' },
 };
-const neutralRiskStyle = { label: "Jiné upozornění", classes: 'bg-gray-100 text-gray-800 border-gray-300' };
+const neutralRiskStyle = { label: () => "Jiné upozornění", classes: 'bg-gray-100 text-gray-800 border-gray-300' };
+
+// Akademický rok začíná 1. 9.; hodnota selectu je počáteční rok (2025 = 2025/2026).
+const currentAcademicYearStart = () => {
+    const now = new Date();
+    return now.getMonth() >= 8 ? now.getFullYear() : now.getFullYear() - 1;
+};
 
 export default function SpravaStaziPage() {
     const [searchParams] = useSearchParams();
@@ -41,7 +50,7 @@ export default function SpravaStaziPage() {
     const { addMessage } = useMessage();
     const api = useApi();
     const subjectAPI = useSubjectAPI();
-    const [exportFilters, setExportFilters] = useState({ year: '', workflow_state: '', subject_id: '', institution: '' });
+    const [exportFilters, setExportFilters] = useState({ academic_year: '', workflow_state: '', subject_id: '', institution: '' });
     const [subjects, setSubjects] = useState([]);
     const [subjectsLoading, setSubjectsLoading] = useState(true);
     const [subjectsError, setSubjectsError] = useState(false);
@@ -213,20 +222,14 @@ export default function SpravaStaziPage() {
             return approved.filter((e) => atRiskIds.has(e.student_practice_id));
         }
         if (activeFilter === "CONTRACT_PENDING") {
-            return approved.filter(
-                (e) => e.workflow_state === "PRELIMINARY_APPROVED" && !e.contract_received_date
-            );
+            return approved.filter((e) => e.workflow_state === "AWAITING_CONTRACT");
         }
         return approved.filter((e) => e.workflow_state === activeFilter);
     }, [approved, activeFilter, atRiskIds]);
 
-    // Escalation: practices in PRELIMINARY_APPROVED > 7 days without contract
+    // Eskalace (SMLOUVA_PO_TERMINU): příznak počítá backend podle SystemSettings.
     const escalatedPractices = useMemo(() => {
-        return approved.filter((e) => {
-            if (e.workflow_state !== "PRELIMINARY_APPROVED" || e.contract_received_date) return false;
-            if (!e.updated_at) return false;
-            return isOlderThan(e.updated_at, 7);
-        });
+        return approved.filter((e) => e.contract_overdue === true);
     }, [approved]);
 
     const setFilter = (filter) => {
@@ -252,7 +255,7 @@ export default function SpravaStaziPage() {
             {/* Dashboard Stats & Export Toolbar */}
             <Container property={"flex flex-col md:flex-row items-center justify-between mb-6 mt-4 gap-4"}>
                 <Headings sizeTag={"h2"} property={"text-2xl font-bold"}>
-                    {"Probíhající stáže"}
+                    {"Praxe katedry"}
                 </Headings>
 
             </Container>
@@ -265,11 +268,16 @@ export default function SpravaStaziPage() {
                     <legend className="text-sm font-semibold text-gray-900">{"Filtry exportu"}</legend>
                     <p className="mt-1 mb-3 text-xs text-gray-600">{"Filtry platí pouze pro export. Prázdná pole výběr neomezují."}</p>
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                        <label className="text-xs font-medium text-gray-700" htmlFor="export-year">
-                            {"Rok"}
-                            <input id="export-year" name="year" type="number" min="1" max="9999" step="1" value={exportFilters.year}
-                                onChange={(event) => setExportFilters({ ...exportFilters, year: event.target.value })}
-                                className="mt-1 block w-full rounded-md border border-gray-300 p-2 text-sm focus-visible:outline-blue-600" />
+                        <label className="text-xs font-medium text-gray-700" htmlFor="export-academic-year">
+                            {"Akademický rok"}
+                            <select id="export-academic-year" name="academic_year" value={exportFilters.academic_year}
+                                onChange={(event) => setExportFilters({ ...exportFilters, academic_year: event.target.value })}
+                                className="mt-1 block w-full rounded-md border border-gray-300 bg-white p-2 text-sm focus-visible:outline-blue-600">
+                                <option value="">{"Všechny akademické roky"}</option>
+                                {Array.from({ length: currentAcademicYearStart() - 2023 + 2 }, (_, index) => 2023 + index).map((year) => (
+                                    <option key={year} value={String(year)}>{`${year}/${year + 1}`}</option>
+                                ))}
+                            </select>
                         </label>
                         <label className="text-xs font-medium text-gray-700" htmlFor="export-state">
                             {"Stav praxe"}
@@ -359,6 +367,33 @@ export default function SpravaStaziPage() {
                 </div>
             )}
 
+            {/* Počty podle stavu (TC-09-01) — každá položka nastaví filtr seznamu. */}
+            {stats && stats.state_counts && (
+                <section aria-labelledby="state-counts-heading" className="mb-6">
+                    <h3 id="state-counts-heading" className="text-sm font-semibold text-gray-900 mb-2">
+                        {"Počty podle stavu"}
+                    </h3>
+                    <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-2">
+                        {Object.entries(stats.state_counts).map(([state, count]) => (
+                            <button
+                                key={state}
+                                type="button"
+                                onClick={() => setFilter(state)}
+                                aria-pressed={activeFilter === state}
+                                className={`flex items-center justify-between gap-2 px-3 py-2 rounded-lg border text-left text-xs transition-colors ${
+                                    activeFilter === state
+                                        ? 'bg-blue-50 border-blue-400 text-blue-900'
+                                        : 'bg-white border-gray-200 text-gray-800 hover:bg-gray-50'
+                                }`}
+                            >
+                                <span>{getStateLabel(state)}</span>
+                                <span className="font-semibold shrink-0">{count}</span>
+                            </button>
+                        ))}
+                    </div>
+                </section>
+            )}
+
             {/* At Risk Alert Panel */}
             {stats && stats.at_risk_items && stats.at_risk_items.length > 0 && (
                 <section aria-labelledby="at-risk-heading" className="mb-6 bg-red-50 border border-red-200 rounded-lg p-4">
@@ -377,15 +412,20 @@ export default function SpravaStaziPage() {
                             const style = Object.prototype.hasOwnProperty.call(riskStyles, item.risk_type)
                                 ? riskStyles[item.risk_type] : neutralRiskStyle;
                             return (
-                                <li key={item.student_practice_id} className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-2 bg-white p-3 rounded text-sm text-gray-900 border border-gray-200">
-                                    <div className="min-w-0 break-words">
-                                        <span className="font-semibold">{item.student_name}</span> — {item.practice_title} ({item.employer_name})
-                                        <p className="text-xs text-gray-700 mt-1">{item.risk_reason}</p>
-                                    </div>
-                                    <span className={`self-start sm:self-center shrink-0 inline-flex items-center gap-1 px-2 py-1 border rounded text-xs font-semibold ${style.classes}`}>
-                                        <span aria-hidden="true">{style === neutralRiskStyle ? 'ⓘ' : '⚠'}</span>
-                                        {style.label}
-                                    </span>
+                                <li key={item.student_practice_id}>
+                                    <Link
+                                        to={`/karta-praxe/${item.student_practice_id}`}
+                                        className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-2 bg-white p-3 rounded text-sm text-gray-900 border border-gray-200 hover:bg-gray-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
+                                    >
+                                        <div className="min-w-0 break-words">
+                                            <span className="font-semibold">{item.student_name}</span> — {item.practice_title} ({item.employer_name})
+                                            <p className="text-xs text-gray-700 mt-1">{item.risk_reason}</p>
+                                        </div>
+                                        <span className={`self-start sm:self-center shrink-0 inline-flex items-center gap-1 px-2 py-1 border rounded text-xs font-semibold ${style.classes}`}>
+                                            <span aria-hidden="true">{style === neutralRiskStyle ? 'ⓘ' : '⚠'}</span>
+                                            {style.label(stats)}
+                                        </span>
+                                    </Link>
                                 </li>
                             );
                         })}
@@ -393,23 +433,31 @@ export default function SpravaStaziPage() {
                 </section>
             )}
 
-            {/* Contract Pending Escalation Panel */}
+            {/* Contract Pending Escalation Panel — příznak contract_overdue z backendu */}
             {escalatedPractices.length > 0 && (
                 <div className="mb-6 bg-orange-50 border border-orange-200 rounded-lg p-4">
-                    <h4 className="text-sm font-bold text-orange-800 mb-2">⏳ Praxe čekající na smlouvu déle než 7 dní:</h4>
+                    <h4 className="text-sm font-bold text-orange-800 mb-2">
+                        {stats?.contract_overdue_days
+                            ? `⏳ Praxe čekající na smlouvu déle než ${stats.contract_overdue_days} dní:`
+                            : "⏳ Praxe čekající na smlouvu po termínu:"}
+                    </h4>
                     <div className="space-y-2 max-h-48 overflow-y-auto">
                         {escalatedPractices.map((item) => (
                             <div key={item.student_practice_id} className="flex justify-between items-center bg-white p-2 rounded text-xs border border-orange-100">
                                 <div>
                                     <span className="font-semibold">{item.student_full_name || "N/A"}</span> — {item.practice_title || item.title || "N/A"}
                                 </div>
-                                <span className="px-2 py-0.5 bg-orange-100 text-orange-700 rounded font-medium">
-                                    {`Čeká na smlouvu — ${daysSinceCzechDate(item.updated_at)} dní`}
+                                <span className="px-2 py-0.5 bg-red-100 text-red-800 border border-red-200 rounded font-medium">
+                                    {"Smlouva po termínu"}
                                 </span>
                             </div>
                         ))}
                     </div>
-                    <p className="text-xs text-orange-700 mt-2">{"Tato praxe čeká na zasmluvnění déle než 7 dní. Doporučujeme urychleně kontaktovat studenta nebo zaměstnavatele."}</p>
+                    <p className="text-xs text-orange-700 mt-2">
+                        {stats?.contract_overdue_days
+                            ? `Tato praxe čeká na zasmluvnění déle než ${stats.contract_overdue_days} dní. Doporučujeme urychleně kontaktovat studenta nebo zaměstnavatele.`
+                            : "Tato praxe čeká na zasmluvnění po termínu. Doporučujeme urychleně kontaktovat studenta nebo zaměstnavatele."}
+                    </p>
                 </div>
             )}
 
@@ -443,9 +491,7 @@ export default function SpravaStaziPage() {
                     <Container property={"mb-8 space-y-4"}>
                         {filteredApproved.length === 0 ? (
                             <Paragraph property="text-center text-gray-500 py-8">
-                                {activeFilter === "ALL"
-                                    ? "Žádné schválené stáže."
-                                    : "Žádné schválené stáže."}
+                                {"Žádné praxe."}
                             </Paragraph>
                         ) : (
                             filteredApproved.map((entity) => (

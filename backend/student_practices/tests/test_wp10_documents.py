@@ -286,6 +286,9 @@ class ManualCycleEdgeTests(TestCase):
         from rest_framework.exceptions import PermissionDenied
 
         sp = self._sp(StudentPracticeWorkflowState.DOCUMENTS_REJECTED)
+        # Rozhodnutí 4B: smyčka po ukončení se pozná podle approval_status.
+        StudentPractice.objects.filter(pk=sp.pk).update(approval_status=ApprovalStatus.APPROVED)
+        sp.refresh_from_db()
         doc = self._attach_doc(sp)
 
         # 1) negativní: student DR → ENDED přímo → ValueError, stav beze změny

@@ -29,9 +29,11 @@ jest.mock('@core/Container/PopUpCon', () => ({
             <div data-testid="popup-title">{title}</div>
             <div data-testid="popup-text">{text}</div>
             {children}
-            <button data-testid="popup-submit" onClick={onSubmit}>
-                {onSubmitText || 'submit'}
-            </button>
+            {onSubmit && (
+                <button data-testid="popup-submit" onClick={onSubmit}>
+                    {onSubmitText || 'submit'}
+                </button>
+            )}
             <button data-testid="popup-reject" onClick={onReject}>
                 {onRejectText || 'reject'}
             </button>
@@ -132,36 +134,32 @@ describe('PraxeDetailPage — BL-04 role visibility / workflow akce', () => {
       jest.clearAllMocks();
     });
 
-    test('C19-B: garant (VY) rozhoduje o DOCUMENTS_RESUBMITTED, terminální REJECTED jen admin', async () => {
+    test('C19-B: garant (VY) u DOCUMENTS_RESUBMITTED jen zamítá opravu', async () => {
         useUser.mockReturnValue({ user: makeUser('VY') });
         renderPage();
 
         await waitFor(() => {
-            expect(screen.getByText("Schválit opravu (Ukončeno)")).toBeInTheDocument();
+            expect(screen.getByText("Zamítnout opravu")).toBeInTheDocument();
         });
-        expect(screen.getByText("Schválit opravu (kontrola dokumentů)")).toBeInTheDocument();
-        expect(screen.getByText("Zamítnout opravu")).toBeInTheDocument();
+        // Rozhodnutí 4B: schválení opravy provádí garant u dokumentu.
+        expect(screen.queryByText("Schválit opravu (Ukončeno)")).not.toBeInTheDocument();
+        expect(screen.queryByText("Schválit opravu (kontrola dokumentů)")).not.toBeInTheDocument();
         // garant není admin → terminální zamítnutí se nezobrazuje
         expect(screen.queryByText("Trvale zamítnout (REJECTED)")).not.toBeInTheDocument();
 
-        fireEvent.click(screen.getByText("Schválit opravu (Ukončeno)"));
-        await waitFor(() => {
-            expect(mockTransition).toHaveBeenCalledWith('5', 5, '');
-        });
+        fireEvent.click(screen.getByText("Zamítnout opravu"));
+        expect(screen.getByTestId('popup-title')).toHaveTextContent("Kontrola opravných dokumentů");
     });
 
-    test('C19-B: admin vidí i terminální REJECTED a schválí opravu pokračováním', async () => {
+    test('C19-B: admin vidí i terminální REJECTED, schvalovací tlačítka zmizela', async () => {
         useUser.mockReturnValue({ user: makeUser('admin') });
         renderPage();
 
         await waitFor(() => {
             expect(screen.getByText("Trvale zamítnout (REJECTED)")).toBeInTheDocument();
         });
-
-        fireEvent.click(screen.getByText("Schválit opravu (kontrola dokumentů)"));
-        await waitFor(() => {
-            expect(mockTransition).toHaveBeenCalledWith('5', 8, '');
-        });
+        expect(screen.queryByText("Schválit opravu (Ukončeno)")).not.toBeInTheDocument();
+        expect(screen.queryByText("Schválit opravu (kontrola dokumentů)")).not.toBeInTheDocument();
     });
 
     test('C19-B: student ve DOCUMENTS_RESUBMITTED vidí stav, ale žádné review akce', async () => {
@@ -170,7 +168,7 @@ describe('PraxeDetailPage — BL-04 role visibility / workflow akce', () => {
 
         await waitFor(() => {
             expect(
-                screen.getByText("Opravené dokumenty byly nahrány a čekají na kontrolu garantem. Schválení provede garant nebo škola.")
+                screen.getByText("Opravené dokumenty byly nahrány a čekají na kontrolu garantem. Garant opravu schválí u dokumentu v panelu dokumentů; zamítnutí vrátí praxi k další opravě.")
             ).toBeInTheDocument();
         });
         expect(screen.queryByText("Schválit opravu (Ukončeno)")).not.toBeInTheDocument();
@@ -393,8 +391,9 @@ describe('PraxeDetailPage — BL-04 role visibility / workflow akce', () => {
         }));
         useUser.mockReturnValue({ user: makeUser('VY') });
         renderPage();
+        expect(await screen.findByLabelText("Datum přijetí smlouvy")).toBeInTheDocument();
         fireEvent.click(await screen.findByText("Potvrdit přijetí smlouvy"));
-        await waitFor(() => expect(mockConfirmContract).toHaveBeenCalledWith('5'));
+        await waitFor(() => expect(mockConfirmContract).toHaveBeenCalledWith('5', expect.any(String)));
     });
 
     test('resubmit passes the current content-rejected state', async () => {
@@ -524,5 +523,120 @@ describe('PraxeDetailPage — BL-04 role visibility / workflow akce', () => {
         await waitFor(() => {
             expect(mockReviewDocument).toHaveBeenCalledWith(42, 1, '');
         });
+    });
+
+    test('TC-08-01: školní aktér odešle zadané datum přijetí smlouvy', async () => {
+        mockGetCard.mockResolvedValue(makeEntity({
+            student_practice_status: { ...makeEntity().student_practice_status, workflow_status: 'AWAITING_CONTRACT' },
+        }));
+        useUser.mockReturnValue({ user: makeUser('VK') });
+        renderPage();
+
+        const input = await screen.findByLabelText("Datum přijetí smlouvy");
+        expect(input).toHaveAttribute('type', 'date');
+        expect(input.value).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+        fireEvent.change(input, { target: { value: '2026-01-05' } });
+        fireEvent.click(screen.getByText("Potvrdit přijetí smlouvy"));
+
+        await waitFor(() => expect(mockConfirmContract).toHaveBeenCalledWith('5', '2026-01-05'));
+    });
+
+    test('TC-08-01: student potvrzuje bez data a vstup data nevidí', async () => {
+        mockGetCard.mockResolvedValue(makeEntity({
+            student_practice_status: { ...makeEntity().student_practice_status, workflow_status: 'AWAITING_CONTRACT' },
+        }));
+        useUser.mockReturnValue({ user: makeUser('ST') });
+        renderPage();
+
+        expect(screen.queryByLabelText("Datum přijetí smlouvy")).not.toBeInTheDocument();
+        fireEvent.click(await screen.findByText("Potvrdit přijetí smlouvy"));
+
+        await waitFor(() => expect(mockConfirmContract).toHaveBeenCalledWith('5', undefined));
+    });
+
+    test('TC-08-01: blocked_reason z potvrzení smlouvy se zobrazí jako varování', async () => {
+        mockGetCard.mockResolvedValue(makeEntity({
+            student_practice_status: { ...makeEntity().student_practice_status, workflow_status: 'AWAITING_CONTRACT' },
+        }));
+        useUser.mockReturnValue({ user: makeUser('VY') });
+        mockConfirmContract.mockResolvedValue({
+            blocked_reason: 'AXES_INCOMPLETE',
+            detail: 'Přijetí smlouvy zaznamenáno, praxe čeká na schválení organizací.',
+        });
+        renderPage();
+
+        fireEvent.click(await screen.findByText("Potvrdit přijetí smlouvy"));
+
+        await waitFor(() => {
+            expect(mockAddMessage).toHaveBeenCalledWith(
+                'Přijetí smlouvy zaznamenáno, praxe čeká na schválení organizací.',
+                'W'
+            );
+        });
+    });
+
+    test('TC-13-07: review bez postupu zobrazí varování s důvodem', async () => {
+        const feedbackDoc = { id: 42, type: 'feedback', status: 0, review_note: '', uploaded_at: null, late_submission: false };
+        mockGetCard.mockResolvedValue(makeEntity({
+            student_practice_documents: [feedbackDoc],
+            student_practice_status: { ...makeEntity().student_practice_status, workflow_status: 'ENDED' },
+        }));
+        const mockReviewDocument = jest.fn().mockResolvedValue({
+            blocked_reason: 'AXES_INCOMPLETE',
+            detail: 'Smlouva byla schválena, praxe ale čeká na schválení organizací.',
+        });
+        useDocumentsAPI.mockReturnValue({
+            downloadDocument: jest.fn(),
+            uploadDocument: jest.fn(),
+            reviewDocument: mockReviewDocument,
+        });
+        useUser.mockReturnValue({ user: makeUser('VK') });
+        renderPage();
+
+        fireEvent.click(await screen.findByText("Schválit"));
+
+        await waitFor(() => {
+            expect(mockAddMessage).toHaveBeenCalledWith(
+                'Smlouva byla schválena, praxe ale čeká na schválení organizací.',
+                'W'
+            );
+        });
+    });
+
+    test('TC-08-02: contract_overdue zobrazí štítek Smlouva po termínu', async () => {
+        mockGetCard.mockResolvedValue(makeEntity({
+            student_practice_status: {
+                ...makeEntity().student_practice_status,
+                workflow_status: 'AWAITING_CONTRACT',
+                contract_overdue: true,
+            },
+        }));
+        useUser.mockReturnValue({ user: makeUser('ST') });
+        renderPage();
+
+        expect(await screen.findByText("Smlouva po termínu")).toBeInTheDocument();
+    });
+
+    test('Rozhodnutí 6: garant v PRELIMINARY_APPROVED nenabízí Schválit', async () => {
+        mockGetCard.mockResolvedValue(makeEntity({
+            can_approve: true,
+            student_practice_status: { ...makeEntity().student_practice_status, workflow_status: 'PRELIMINARY_APPROVED' },
+        }));
+        useUser.mockReturnValue({ user: makeUser('VK') });
+        const { unmount } = renderPage();
+
+        fireEvent.click(await screen.findByText("Spravovat"));
+        expect(screen.queryByText("Schválit")).not.toBeInTheDocument();
+        // Žádné mrtvé submit tlačítko — jen Zamítnout.
+        expect(screen.queryByTestId('popup-submit')).not.toBeInTheDocument();
+        expect(screen.getByTestId('popup-text')).toHaveTextContent("v tomto stavu schvaluje organizace");
+        expect(screen.getByText("Zamítnout")).toBeInTheDocument();
+        unmount();
+
+        // organizace stejný stav schválit smí
+        useUser.mockReturnValue({ user: makeUser('OWNER') });
+        renderPage();
+        fireEvent.click(await screen.findByText("Spravovat"));
+        expect(screen.getByText("Schválit")).toBeInTheDocument();
     });
 });

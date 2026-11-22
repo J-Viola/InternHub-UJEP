@@ -303,6 +303,7 @@ class ListStudentPracticeSerializer(serializers.ModelSerializer):
 class StudentPracticeStatusSerializer(serializers.ModelSerializer):
     application_date = FormattedDateField(read_only=True, allow_null=True)
     student_info = serializers.SerializerMethodField()
+    contract_overdue = serializers.BooleanField(read_only=True)
 
     class Meta:
         model = StudentPractice
@@ -317,6 +318,7 @@ class StudentPracticeStatusSerializer(serializers.ModelSerializer):
             "student_info",
             "school_approved",
             "employer_approved",
+            "contract_overdue",
         ]
 
     def get_student_info(self, obj):

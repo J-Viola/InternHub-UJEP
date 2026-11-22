@@ -1,10 +1,19 @@
 import csv
 import io
+from datetime import date
 
 import openpyxl
 from openpyxl.styles import Font, PatternFill
 
 from student_practices.models import StudentPractice
+
+
+def _academic_year_label(start_date) -> str:
+    """Označení akademického roku (1. 9. – 31. 8.) pro dané datum, např. „2025/2026“."""
+    if start_date is None:
+        return ""
+    start_year = start_date.year if start_date.month >= 9 else start_date.year - 1
+    return f"{start_year}/{start_year + 1}"
 
 
 def _escape_formula_cell(value):
@@ -117,12 +126,15 @@ class ExportService:
         return qs
 
     @staticmethod
-    def get_count(filters: dict, dept_ids: list[int] | None = None, employer=None, owner_user=None) -> int:
-        """Vrátí počet záznamů pro dané filtry s role scopingem (prázdný rozsah = 0)."""
-        qs = StudentPractice.objects.filter(is_cancelled=False)
-        qs = ExportService.apply_scope(qs, dept_ids, employer, owner_user)
+    def apply_filters(qs, filters: dict):
+        """Společné filtry exportu — synchronní export, get_count i async task."""
         if filters.get("year"):
             qs = qs.filter(year=filters["year"])
+        academic_year = filters.get("academic_year")
+        if academic_year:
+            # academic_year = počáteční rok, např. 2025 → 1. 9. 2025 – 31. 8. 2026.
+            academic_year = int(academic_year)
+            qs = qs.filter(practice__start_date__range=(date(academic_year, 9, 1), date(academic_year + 1, 8, 31)))
         if filters.get("workflow_state") is not None:
             qs = qs.filter(workflow_state=filters["workflow_state"])
         if filters.get("subject_id"):
@@ -131,6 +143,14 @@ class ExportService:
             qs = qs.filter(practice__employer_id=filters["employer_id"])
         if filters.get("institution"):
             qs = qs.filter(practice__employer__company_name__icontains=filters["institution"])
+        return qs
+
+    @staticmethod
+    def get_count(filters: dict, dept_ids: list[int] | None = None, employer=None, owner_user=None) -> int:
+        """Vrátí počet záznamů pro dané filtry s role scopingem (prázdný rozsah = 0)."""
+        qs = StudentPractice.objects.filter(is_cancelled=False)
+        qs = ExportService.apply_scope(qs, dept_ids, employer, owner_user)
+        qs = ExportService.apply_filters(qs, filters)
         return qs.count()
 
     @staticmethod
@@ -167,7 +187,7 @@ class ExportService:
                     str(sp.practice.end_date) if sp.practice and sp.practice.end_date else "",
                     sp.hours_completed or 0,
                     _garant_names_for_practice(sp.practice, memo),
-                    sp.year or (sp.registration.year if sp.registration_id else "") or "",
+                    _academic_year_label(sp.practice.start_date if sp.practice else None),
                 ]
             ]
 

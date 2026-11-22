@@ -126,6 +126,31 @@ describe('NabidkaDetailPage', () => {
         await waitFor(() => {
             expect(mockApplyNabidka).toHaveBeenCalledWith({ practice: '1' });
         });
+        await waitFor(() => {
+            expect(mockAddMessage).toHaveBeenCalledWith("Žádost byla úspěšně odeslána", "S");
+        });
+    });
+
+    test('shows capacity in the offer header', async () => {
+        mockUser.isStudent.mockReturnValue(true);
+        mockUser.isProfessor.mockReturnValue(false);
+        mockUser.isOrganizationUser.mockReturnValue(false);
+        mockUser.isAdmin.mockReturnValue(false);
+        mockGetNabidkaById.mockResolvedValue({
+            ...mockOffer,
+            available_positions: 2,
+            approved_applications: 1,
+        });
+
+        render(
+            <MemoryRouter initialEntries={['/nabidka/1']}>
+                <Routes>
+                    <Route path="/nabidka/:id" element={<NabidkaDetailPage />} />
+                </Routes>
+            </MemoryRouter>
+        );
+
+        expect(await screen.findByText('Obsazenost: 1/2')).toBeInTheDocument();
     });
 
     test('shows management buttons for organization owner', async () => {

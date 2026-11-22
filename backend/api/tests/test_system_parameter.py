@@ -30,6 +30,7 @@ class SystemSettingsTests(TestCase):
         self.assertEqual(s.practice_credit_alert_days, 14)
         self.assertEqual(s.practice_contract_overdue_days, 7)
         self.assertEqual(s.practice_approval_stall_days, 7)
+        self.assertEqual(s.documentation_deadline_days, 15)
         self.assertEqual(s.max_upload_size, 10 * 1024 * 1024)
 
     def test_invalid_values_rejected_by_full_clean(self):
@@ -107,6 +108,7 @@ class SystemSettingsAdminTests(TestCase):
             "practice_credit_alert_days": 21,
             "practice_contract_overdue_days": 7,
             "practice_approval_stall_days": 7,
+            "documentation_deadline_days": 15,
             "max_upload_size": 10 * 1024 * 1024,
         }
         form = form_cls(data, instance=obj)

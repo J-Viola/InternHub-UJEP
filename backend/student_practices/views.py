@@ -1,6 +1,6 @@
 import logging
 import random
-from datetime import timedelta
+from datetime import date, timedelta
 
 from django.db import transaction
 from django.http import FileResponse
@@ -24,7 +24,7 @@ from rest_framework.viewsets import ModelViewSet
 
 from api.views import StandardResultsSetPagination
 from practices.models import Practice
-from student_practices.locking import lock_document, lock_student_practice, retry_on_deadlock
+from student_practices.locking import lock_document, retry_on_deadlock
 from student_practices.messages import StudentPracticeMessages
 from student_practices.models import (
     DocumentHelper,
@@ -45,12 +45,9 @@ from student_practices.permissions import (
     IsSubjectTeacherOrHeadForPractice,
 )
 from student_practices.services import (
+    DOCUMENT_REVIEW_BLOCKED_DETAILS,
     ContractDocumentNotApprovedError,
     StudentPracticeService,
-    _enter_contracted,
-    contract_document_is_approved,
-    record_own_approval_axis,
-    required_approval_axes_hold,
 )
 from users.action_log import ActionLogService
 from users.constants import ActionLogType
@@ -468,14 +465,21 @@ class DocumentReviewView(APIView):
             # Verify document exists (get_object_or_404 raises 404 if missing)
             get_object_or_404(UploadedDocument, document_id=document_id)
 
-            document = StudentPracticeService.process_document_review(
+            document, blocked_reason = StudentPracticeService.process_document_review(
                 user=request.user,
                 document_id=document_id,
                 status_val=int(status_val),
                 review_note=review_note,
             )
             serializer = DocumentReviewSerializer(document)
-            return Response(serializer.data, status=status.HTTP_200_OK)
+            data = dict(serializer.data)
+            if blocked_reason:
+                data["blocked_reason"] = blocked_reason
+                data["detail"] = DOCUMENT_REVIEW_BLOCKED_DETAILS.get(
+                    blocked_reason,
+                    "Smlouva byla schválena, ale praxe nepostoupila.",
+                )
+            return Response(data, status=status.HTTP_200_OK)
         except PermissionDenied:
             raise  # Let DRF return 403, not 500
         except ValueError as e:
@@ -557,11 +561,12 @@ class StudentPracticeUploadDocumentView(APIView):
             safe_name = os.path.basename(file_obj.name).replace("..", "").replace("/", "").replace("\\", "")
             file_obj.name = safe_name
 
-            # late_submission flag: pokud je SP v ENDED a nahrává se po end_date
-            if sp and sp.workflow_state == StudentPracticeWorkflowState.ENDED:
-                from django.utils import timezone
+            # late_submission flag: lhůta dokumentace běží od ukončení praxe
+            # (practice.end_date) a platí v jakémkoli stavu přihlášky.
+            if sp:
+                from student_practices.services import is_late_submission
 
-                if sp.end_date and timezone.now().date() > sp.end_date:
+                if is_late_submission(sp):
                     document.late_submission = True
 
         serializer = StudentPracticeUploadDocumentSerializer(document, data=request.data, partial=True)
@@ -1272,10 +1277,15 @@ class ConfirmContractView(APIView):
     """
     Confirms contract receipt and updates contract status.
 
-    při potvrzení se ověřuje kapacita praxe
+    Veškerou byznys logiku drží ``StudentPracticeService.confirm_contract``;
+    view jen parsuje nepovinné ``contract_received_date`` (ISO, jen školní
+    aktér) a překládá chyby (CAPACITY_FULL → 400).
+
+    Při potvrzení se ověřuje kapacita praxe
     (approved_count < available_positions) se select_for_update —
-    plná kapacita → 400 CAPACITY_FULL. Po úspěchu se posílá notifikace
-    organizaci o alokaci (verb ALLOCATION_ORG).
+    plná kapacita → 400 CAPACITY_FULL. Po skutečném přechodu do CONTRACTED
+    se posílá notifikace studentovi (APPLICATION_CONTRACTED) i organizaci
+    o alokaci (verb ALLOCATION_ORG).
 
     Autorizace (BE-001/REQ-011): objektový guard — jen vlastní scope
     (vlastník-student, zaměstnavatel, pedagog dané katedry/předmětu, admin)
@@ -1285,10 +1295,10 @@ class ConfirmContractView(APIView):
     school; owner-student → pouze potvrzení přijetí, žádná osa). CONTRACTED
     + approval_status=APPROVED postupuje JEN při požadovaných osách
     schválených touto akcí (nebo již dříve) a schválené smlouvě (A-11);
-    u externí praxe stačí školní osa (D-1/F-28), jinak stav i approval_status
-    zůstávají nezměněny. Kapacita počítá jen CONTRACTED (pending aplikace nekonzumují
-    místo). Jiné řádky tabulky (povolené zdrojové stavy, one-shot/C04 data,
-    C15 doklad podpisu) zůstávají BL-03/06.
+    u externí praxe stačí školní osa (D-1/F-28). Ve AWAITING_DOCUMENTS školní
+    potvrzení navíc schválí nahraný PENDING smluvní dokument (rozhodnutí 2A).
+    Když praxe nepostoupí, odpověď nese ``blocked_reason``
+    (AXES_INCOMPLETE / CONTRACT_NOT_APPROVED) a český ``detail``.
     """
 
     permission_classes = [IsAuthenticated, IsNotCancelled, CanConfirmContract]
@@ -1308,114 +1318,31 @@ class ConfirmContractView(APIView):
     @retry_on_deadlock
     @transaction.atomic
     def post(self, request, pk):
-        from notifications.services import NotificationService
-
-        from student_practices.services import _check_contract_capacity
-
-        get_object_or_404(StudentPractice.objects.only("pk"), pk=pk)
-        sp = lock_student_practice(pk)
+        sp = get_object_or_404(StudentPractice, pk=pk)
 
         # Objektová autorizace — cizí aktér je odmítnut ještě před
         # kapacitní kontrolou a jakýmkoli zápisem (fail-closed).
         self.check_object_permissions(request, sp)
 
-        from student_practices.services import _assert_no_pending_cancellation
-
-        try:
-            _assert_no_pending_cancellation(sp)
-        except ValueError as exc:
-            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
-
-        # T2b (finding 6): idempotence stejné osy — OPAKOVÁNÍ potvrzení je
-        # 200 no-op bez zápisu/ActionLog/notifikace, pokud řádek už nemá kam
-        # postoupit. F-28: garant u externí praxe nejdřív schválí dokument
-        # (školní osa), takže no-op nesmí spolknout první confirm, který má
-        # přejít do CONTRACTED; no-op jen pro CONTRACTED nebo nedokončitelný
-        # přechod (chybí osa/dokument).
-        user = request.user
-        if isinstance(user, OrganizationUser):
-            own_axis_done = sp.employer_approved
-        elif isinstance(user, StudentUser):
-            own_axis_done = sp.contract_received_date is not None
-        else:
-            own_axis_done = sp.school_approved
-        if own_axis_done:
-            can_advance = required_approval_axes_hold(sp) and contract_document_is_approved(sp)
-            if sp.workflow_state == StudentPracticeWorkflowState.CONTRACTED or not can_advance:
+        received_date = None
+        raw_date = request.data.get("contract_received_date")
+        if raw_date not in (None, ""):
+            try:
+                received_date = date.fromisoformat(str(raw_date))
+            except ValueError:
                 return Response(
-                    {
-                        "detail": "Potvrzení již bylo zaznamenáno — opakované potvrzení je idempotentní.",
-                        "contract_received_date": sp.contract_received_date,
-                    },
-                    status=status.HTTP_200_OK,
+                    {"detail": "Datum přijetí smlouvy musí být ve formátu YYYY-MM-DD."},
+                    status=status.HTTP_400_BAD_REQUEST,
                 )
 
-        # T2b: potvrzení jen z pre-kontrakčních stavů — AWAITING_CONTRACT,
-        # u externí praxe i APPLIED a CONTENT_APPROVED (externí cesta).
-        # Jinak 400 bez mutace.
-        # A-03: organizace potvrzuje i po nahrání smlouvy (AWAITING_DOCUMENTS) — BP, krok 5.
-        allowed_source_states = {StudentPracticeWorkflowState.AWAITING_CONTRACT, StudentPracticeWorkflowState.AWAITING_DOCUMENTS}
-        if sp.practice is not None and sp.practice.is_external:
-            allowed_source_states.add(StudentPracticeWorkflowState.APPLIED)
-            allowed_source_states.add(StudentPracticeWorkflowState.CONTENT_APPROVED)
-        if sp.workflow_state not in allowed_source_states:
-            state_name = sp.workflow_state.name if sp.workflow_state else "None"
-            return Response(
-                {"detail": f"Potvrzení smlouvy je povoleno pouze z předkontrakčních stavů (aktuálně {state_name})."},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
+        try:
+            result = StudentPracticeService.confirm_contract(pk, request.user, received_date)
+        except ValueError as exc:
+            if str(exc) == "CAPACITY_FULL":
+                return Response(
+                    {"error_code": "CAPACITY_FULL", "detail": "Kapacita partnera je plně obsazena"},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
 
-        _enter_contracted(sp, request.user)
-
-        # T1/C06-A (centrální helper): aktér zapíše JEN svou vlastní osu
-        # (OrganizationUser → employer; škola → school; student → receipt
-        # only, žádná osa); druhou osu může nastavit jen její vlastní role.
-        # D-1/F-28: externí praxi stačí školní osa + schválená smlouva.
-        record_own_approval_axis(sp, request.user)
-        both_axes_approved = required_approval_axes_hold(sp)
-        # A-11: bez schváleného smluvního dokumentu zůstává stav beze změny (osa se zapíše).
-        both_axes_approved = both_axes_approved and contract_document_is_approved(sp)
-
-        # Pořadí bran: osa → dokument → kapacita (kapacita jen při reálném vstupu do CONTRACTED).
-        if both_axes_approved:
-            # Kapacitní kontrola při alokaci (select_for_update na praxi uvnitř transakce)
-            practice = sp.practice
-            if practice is not None:
-                practice = Practice.objects.select_for_update().get(pk=practice.pk)
-                try:
-                    _check_contract_capacity(practice)
-                except ValueError as e:
-                    if str(e) == "CAPACITY_FULL":
-                        return Response(
-                            {"error_code": "CAPACITY_FULL", "detail": "Kapacita partnera je plně obsazena"},
-                            status=status.HTTP_400_BAD_REQUEST,
-                        )
-                    raise
-
-        # T1: CONTRACTED + APPROVED jen při obou osách schválených touto
-        # akcí (nebo již dříve); jinak aplikace zůstává v aktuálním stavu
-        # s pending osami. Ostatní řádky tabulky (povolené zdrojové stavy,
-        # one-shot/C04, C15) zůstávají BL-03/06 — zde se nevymýšlí.
-        if both_axes_approved:
-            sp.workflow_state = StudentPracticeWorkflowState.CONTRACTED
-            sp.approval_status = ApprovalStatus.APPROVED
-
-        sp.save()
-
-        ActionLogService.log(
-            user=request.user,
-            action_type=ActionLogType.APPROVE,
-            object_type="StudentPractice",
-            object_id=sp.student_practice_id,
-            description=f"Potvrzení přijetí smlouvy u SP #{sp.student_practice_id}",
-        )
-
-        # Allokační notifikace (in-app + e-mail) jen při skutečném přechodu
-        # do CONTRACTED — pending akce nealokuje, nesmí tvrdit opak (T1).
-        if both_axes_approved:
-            NotificationService.notify_org_allocation(sp)
-
-        return Response(
-            {"detail": "Přijetí smlouvy bylo úspěšně potvrzeno.", "contract_received_date": sp.contract_received_date},
-            status=status.HTTP_200_OK,
-        )
+        return Response(result, status=status.HTTP_200_OK)
