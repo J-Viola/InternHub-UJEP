@@ -12,7 +12,7 @@ Feature: Zadání individuálně domluvené praxe s validací přes ARES
   Background:
     Given jsem přihlášen jako student
 
-  # RF-03 (Registr ARES) | UAT: Kritické TC-04
+  # RF-03 (Registr ARES) | UAT: TC-02-01
   Scenario: Úspěšné vyhledání organizace podle IČO a předvyplnění údajů (ARES)
     When otevřu formulář "Zadat individuální praxi"
     And zadám platné IČO "44555601"
@@ -21,7 +21,7 @@ Feature: Zadání individuálně domluvené praxe s validací přes ARES
     And předvyplní pole "Název organizace" a "Sídlo" oficiálními údaji
     And uzamkne tato pole pro ruční editaci
 
-  # RF-03 (Registr ARES) | UAT: Kritické TC-04, TC-06
+  # RF-03 (Registr ARES) | UAT: TC-02-02
   Scenario: Zadání neexistujícího nebo neplatného IČO
     When otevřu formulář "Zadat individuální praxi"
     And zadám neplatné IČO "00000000"

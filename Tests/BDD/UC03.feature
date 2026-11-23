@@ -1,6 +1,6 @@
 # US-03 — Sledování stavu schválení
 # Acceptance Criteria:
-#   AC-01: Student vidí aktuální stav žádosti (např. Čeká na schválení obsahu, Čeká na zasmluvnění, Přihláška na praxi odmítnuta, Zasmluvněno).
+#   AC-01: Student vidí aktuální stav žádosti (např. Čeká na schválení obsahu, Čeká na zasmluvnění, Čeká na schválení dokumentů, Dokumenty zamítnuty, Zamítnutí obsahu, Přihláška na praxi odmítnuta, Zasmluvněno).
 #   AC-02: Systém zobrazuje historii změn stavů s časovými razítky.
 #   AC-03: Při změně stavu obdrží student notifikaci (e-mail / in-app).
 #   AC-04: V případě zamítnutí je zobrazen důvod zamítnutí zadaný garantem.
@@ -17,7 +17,7 @@ Feature: Sledování stavu žádosti o praxi
   Scenario: Zobrazení aktuálního stavu žádosti
     When otevřu přehled svých žádostí
     Then vidím aktuální stav každé žádosti
-    And stav je jeden z: "Čeká na schválení garanta", "Čeká na schválení organizací", "Čeká na schválení obsahu", "Obsah praxe schválen", "Čeká na zasmluvnění", "Zasmluvněno", "Zahájeno", "Ukončeno", "Splněno", "Přihláška na praxi odmítnuta", "Stornováno"
+    And stav je jeden z: "Čeká na schválení garanta", "Čeká na schválení organizací", "Čeká na schválení obsahu", "Obsah praxe schválen", "Čeká na zasmluvnění", "Čeká na schválení dokumentů", "Dokumenty zamítnuty", "Zasmluvněno", "Zahájeno", "Ukončeno", "Splněno", "Přihláška na praxi odmítnuta", "Zamítnutí obsahu", "Stornováno"
 
   # AC-02 | UAT: TC-03-02
   Scenario: Zobrazení historie změn stavů

@@ -5,7 +5,7 @@
 #   AC-LM-03: Zamítnutí obsahu vede do stavu „Zamítnutí obsahu“ s možností úpravy parametrů.
 #   AC-LM-04: Po fyzickém doručení smluv přechází praxe do stavu „Zasmluvněno“.
 #   AC-LM-05: Realizační fáze probíhá přes stavy „Zahájeno“ a „Ukončeno“ (shodně se standardním cyklem).
-#   AC-LM-06: Po schválení závěrečné dokumentace přechází praxe do stavu „Splněno“.
+#   AC-LM-06: Po schválení závěrečné dokumentace a po vyplnění evaluace mentorem přechází praxe do stavu „Splněno“.
 #   AC-LM-07: Zamítnuté závěrečné dokumenty vedou do stavu „Dokumenty zamítnuty“ s možností nápravy.
 Feature: Individuální (manuální) životní cyklus praxe
   Jako systém InternHub
@@ -52,6 +52,7 @@ Feature: Individuální (manuální) životní cyklus praxe
   Scenario: Splnění individuální praxe
     Given existuje individuální praxe ve stavu "Ukončeno"
     And student nahrál závěrečnou dokumentaci
+    And mentor vyplnil evaluaci praxe
     When garant schválí závěrečné dokumenty
     Then praxe se přepne do stavu "Splněno"
 

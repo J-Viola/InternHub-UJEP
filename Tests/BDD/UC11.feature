@@ -4,6 +4,9 @@
 #   AC-02: Inzerát je po vytvoření automaticky odeslán garantovi ke věcnému posouzení.
 #   AC-03: Organizace vidí stav svého inzerátu (čeká na schválení / aktivní / zamítnuto).
 #   AC-04: Organizace může inzerát editovat, dokud není ve stavu Aktivní.
+# Pozn.: „Čeká na schválení obsahu“ je zde stav inzerátu/nabídky (Practice.PENDING_CONTENT_APPROVAL),
+#   který garant schvaluje ve „Schvalovací kolečko“ (/sprava-stazi). Stejný popisek u UC06/UC15 označuje stav
+#   individuální praxe studenta, který garant schvaluje v „Nevyřízené přihlášky“ (/prihlasky).
 Feature: Inzerce nabídky praxe organizací
   Jako zástupce externí organizace
   Chci vytvořit inzerát s popisem praxe

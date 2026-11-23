@@ -7,7 +7,7 @@
 #   AC-LC-04b: Po nahrání smluvních dokumentů studentem přechází praxe do stavu „Čeká na schválení dokumentů“.
 #   AC-LC-05: Po schválení smluvních dokumentů garantem přechází praxe do stavu „Zasmluvněno“.
 #   AC-LC-06: Po datu zahájení přechází praxe do stavu „Zahájeno“, po uplynutí období do „Ukončeno“.
-#   AC-LC-07: Po schválení závěrečné dokumentace přechází praxe do stavu „Splněno“.
+#   AC-LC-07: Po schválení závěrečné dokumentace a po vyplnění evaluace mentorem přechází praxe do stavu „Splněno“.
 #   AC-LC-08: Zamítnuté dokumenty vedou do stavu „Dokumenty zamítnuty“ s možností nápravy.
 #   AC-LC-09: Z aktivního stavu lze proces ukončit přechodem do stavu „Stornováno“.
 Feature: Standardní životní cyklus praxe
@@ -79,6 +79,7 @@ Feature: Standardní životní cyklus praxe
   Scenario: Splnění praxe po schválení závěrečné dokumentace
     Given existuje praxe ve stavu "Ukončeno"
     And student nahrál závěrečnou dokumentaci
+    And mentor vyplnil evaluaci praxe
     When garant schválí závěrečné dokumenty
     Then praxe se přepne do stavu "Splněno"
 

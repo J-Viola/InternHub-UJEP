@@ -4,6 +4,9 @@
 #   AC-LI-02: Po schválení garantem přechází inzerát do stavu „Aktivní“.
 #   AC-LI-03: Zamítnutí obsahu vede do stavu „Zamítnutí obsahu“ s možností úpravy.
 #   AC-LI-04: Po datu zahájení nebo naplnění kapacity přechází inzerát do stavu „Uzavřeno“.
+# Pozn.: „Čeká na schválení obsahu“ je zde stav inzerátu/nabídky (Practice.PENDING_CONTENT_APPROVAL),
+#   který garant schvaluje ve „Schvalovací kolečko“ (/sprava-stazi). Stejný popisek u UC06/UC15 označuje stav
+#   individuální praxe studenta, který garant schvaluje v „Nevyřízené přihlášky“ (/prihlasky).
 Feature: Životní cyklus inzerce
   Jako systém InternHub
   Chci vynucovat stavový automat inzerátu
