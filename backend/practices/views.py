@@ -3,6 +3,7 @@ from datetime import date
 
 from django.db import transaction
 from django.db.models import Count, Prefetch, Q
+from django.http import Http404
 from django.shortcuts import get_object_or_404
 from django_filters.rest_framework import DjangoFilterBackend
 from drf_spectacular.utils import extend_schema
@@ -43,7 +44,7 @@ from practices.utils import calculate_end_date
 from student_practices.serializers import ListStudentPracticeSerializer
 from users.action_log import ActionLogService
 from users.constants import ActionLogType
-from users.models import ApprovalStatus, StudentUser
+from users.models import ApprovalStatus, ProfessorUser, StudentUser
 from users.permissions import (
     CanCancelPractice,
     IsAdminUser,
@@ -234,8 +235,45 @@ class StudentPracticeViewSet(viewsets.ReadOnlyModelViewSet):
         serializer = self.get_serializer(practices, many=True)
         return Response(serializer.data)
 
+    def _get_authorized_offer_detail(self, request, pk):
+        """A-L1-08 (DK-04): detail nabídky mimo katalog pro oprávněné uživatele.
+
+        Vrací nabídku, pokud je uživatel kontaktní osoba, vlastník organizace
+        nabídky, garant/učitel katedry předmětu nebo staff/superuser. Stornované
+        nabídky se nevrací (404).
+        """
+        if pk is None:
+            return None
+        practice = (
+            Practice.objects.filter(pk=pk, is_cancelled=False)
+            .select_related("employer", "subject", "subject__department", "contact_user")
+            .first()
+        )
+        if practice is None:
+            return None
+
+        user = request.user
+        if user.is_staff or user.is_superuser:
+            return practice
+        if practice.contact_user_id == user.pk:
+            return practice
+
+        employer_profile = getattr(user, "employer_profile", None)
+        if employer_profile is not None and practice.employer_id == employer_profile.pk:
+            return practice
+
+        if isinstance(user, ProfessorUser) and user.department_id is not None and practice.subject_id is not None:
+            if practice.subject.department_id == user.department_id:
+                return practice
+        return None
+
     def retrieve(self, request, *args, **kwargs):
-        instance = self.get_object()
+        try:
+            instance = self.get_object()
+        except Http404:
+            instance = self._get_authorized_offer_detail(request, kwargs.get("pk"))
+            if instance is None:
+                raise
         serializer = self.get_serializer(instance)
 
         ActionLogService.log(
@@ -337,8 +375,7 @@ class EmployerPracticeViewSet(viewsets.ModelViewSet):
         # DEPRECATION: coefficient je nyní read-only; Subject.min_hours se používá pro výpočet end_date.
         if "coefficient" in data and data["coefficient"] is not None:
             logger.warning(
-                "coefficient field is deprecated and read-only — value ignored. "
-                "Use Subject.min_hours (default 480) for practice duration.",
+                "coefficient field is deprecated and read-only — value ignored. Use Subject.min_hours (default 480) for practice duration.",
             )
             # Remove from data so the read-only serializer field ignores it
             del data["coefficient"]
@@ -359,6 +396,8 @@ class EmployerPracticeViewSet(viewsets.ModelViewSet):
                 actor=request.user,
                 target=practice,
                 notification_type=NotificationType.INFO,
+                # A-L1-01: lokalizovaný e-mail níže je jediný e-mail této události.
+                send_email=False,
             )
             EmailService._send_email(
                 subject="Nová nabídka praxe ke schválení",
@@ -567,48 +606,51 @@ class StaffPracticeViewSet(viewsets.GenericViewSet):
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
 
+        approval_status = ApprovalStatus.get(name_or_numeric=serializer.validated_data.get("approval_status"))
+        if approval_status == ApprovalStatus.REJECTED:
+            # C-01/A-L1-02: zamítnutí jen přes /transition/ s povinným důvodem.
+            return Response(
+                {"detail": "Zamítnutí nabídky proveďte přes /api/practices/{id}/transition/ s uvedením důvodu."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
         with transaction.atomic():
-            approval_status = ApprovalStatus.get(name_or_numeric=serializer.validated_data.get("approval_status"))
             practice_obj.approval_status = approval_status
             practice_obj.save()
 
-            # Also update workflow_state to keep state machine consistent
-            new_workflow_state = (
-                PracticeWorkflowState.CONTENT_APPROVED
-                if approval_status == ApprovalStatus.APPROVED
-                else PracticeWorkflowState.CONTENT_REJECTED
-            )
+            # Also update workflow_state to keep state machine consistent.
+            # A-L1-01: generický e-mail potlačen, lokalizovaný
+            # notify_org_practice_status odchází právě jednou níže.
+            new_workflow_state = PracticeWorkflowState.CONTENT_APPROVED
             practice_obj = PracticeService.transition_practice_state(
                 practice_obj,
                 new_workflow_state,
                 request.user,
-                reason="Schváleno přes starý approve endpoint",
+                reason="",
+                notify_email=False,
             )
 
-            if approval_status == ApprovalStatus.APPROVED:
-                # FE-004 / SRS oracle (Tests/SRS/extracted/analysis.txt:2248): „Garant může
-                # inzerát schválit (přechod do stavu „Aktivní", kdy je viditelný pro studenty)".
-                # Schválení garantem JE aktivace — řetěz CONTENT_APPROVED → OPEN_FOR_APPLICATIONS
-                # se provádí automaticky v téže akci (žádný manuální „otevřít sběr" krok).
-                # Mapa PRACTICE_TRANSITIONS ani sanovaný endpoint /transition/ se nemění.
-                practice_obj = PracticeService.transition_practice_state(
-                    practice_obj,
-                    PracticeWorkflowState.OPEN_FOR_APPLICATIONS,
-                    request.user,
-                    reason="Automatická aktivace po schválení obsahu (SRS analysis.txt:2248)",
-                )
+            # FE-004 / SRS oracle (Tests/SRS/extracted/analysis.txt:2248): „Garant může
+            # inzerát schválit (přechod do stavu „Aktivní", kdy je viditelný pro studenty)".
+            # Schválení garantem JE aktivace — řetěz CONTENT_APPROVED → OPEN_FOR_APPLICATIONS
+            # se provádí automaticky v téže akci (žádný manuální „otevřít sběr" krok).
+            # Mapa PRACTICE_TRANSITIONS ani sanovaný endpoint /transition/ se nemění.
+            practice_obj = PracticeService.transition_practice_state(
+                practice_obj,
+                PracticeWorkflowState.OPEN_FOR_APPLICATIONS,
+                request.user,
+                reason="Automatická aktivace po schválení obsahu (SRS analysis.txt:2248)",
+                notify_email=False,
+            )
 
         transaction.on_commit(lambda: EmailService.notify_org_practice_status(practice_obj))
 
-        status_name = "schválena" if approval_status == ApprovalStatus.APPROVED else "zamítnuta"
-        action_type = ActionLogType.APPROVE if approval_status == ApprovalStatus.APPROVED else ActionLogType.REJECT
-
         ActionLogService.log(
             user=request.user,
-            action_type=action_type,
+            action_type=ActionLogType.APPROVE,
             object_type="Practice",
             object_id=practice_obj.pk,
-            description=f"Praxe '{practice_obj.title}' (ID: {practice_obj.pk}) {status_name} aktérem #{request.user.pk}",
+            description=f"Praxe '{practice_obj.title}' (ID: {practice_obj.pk}) schválena aktérem #{request.user.pk}",
         )
 
         return Response(PracticeSerializer(practice_obj).data)
@@ -828,15 +870,30 @@ class TransitionPracticeView(APIView):
         target_state = PracticeWorkflowState(serializer.validated_data["target_state"])
         reason = serializer.validated_data.get("reason", "")
 
+        # A-L1-01: u zamítnutí posíláme vlastní český e-mail níže, generický
+        # e-mail z create_notification potlačíme (jeden e-mail na akci).
+        notify_email = target_state != PracticeWorkflowState.CONTENT_REJECTED
         try:
             practice = PracticeService.transition_practice_state(
                 practice=practice,
                 target_state=target_state,
                 actor=request.user,
                 reason=reason,
+                notify_email=notify_email,
             )
         except ValueError as e:
             return Response({"detail": str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+        if target_state == PracticeWorkflowState.CONTENT_REJECTED:
+            org_contact = practice.contact_user
+            if org_contact and org_contact.email:
+                EmailService._send_email(
+                    subject="Stav Vaší nabídky praxe: Zamítnuta",
+                    message=(
+                        f"Dobrý den,\n\nvaše nabídka praxe '{practice.title}' byla školou zamítnuta.\nDůvod: {reason}\n\nTým InternHub"
+                    ),
+                    recipient_list=[org_contact.email],
+                )
 
         return Response(PracticeSerializer(practice).data)
 

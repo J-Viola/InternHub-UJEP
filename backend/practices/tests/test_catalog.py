@@ -197,61 +197,103 @@ class CatalogFilterTests(TestCase):
         self.assertEqual(results[0]["title"], "Java vývojář v Brně")
 
     # ------------------------------------------------------------------
-    # Duration (min_duration / max_duration)
+    # Duration (min_duration / max_duration) — A-L1-04/R-07: měsíce
+    # skutečné délky praxe start_date–end_date, měsíce = ceil(dny / 30).
     # ------------------------------------------------------------------
 
     def test_filter_by_min_duration(self):
-        """Filter practices by minimum duration (subject__min_hours >= value)."""
+        """min_duration=N ⇔ (end_date - start_date) > 30*(N-1) dní."""
         self.client.force_authenticate(user=self.student)
-        # Both practices have subject with min_hours=480
-        # Use min_duration=400 → both should be returned
-        response = self.client.get(self.catalog_url, {"min_duration": 400})
+        # Praha: 90 dní (3 měsíce), Brno: 55 dní (2 měsíce)
+        response = self.client.get(self.catalog_url, {"min_duration": 1})
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         results = response.data["results"] if "results" in response.data else response.data
         self.assertEqual(len(results), 2)
 
-        # Use min_duration=500 → no practices qualify
-        response = self.client.get(self.catalog_url, {"min_duration": 500})
+        # min_duration=2 → obě (Brno 55 > 30, Praha 90 > 30)
+        response = self.client.get(self.catalog_url, {"min_duration": 2})
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        results = response.data["results"] if "results" in response.data else response.data
+        self.assertEqual(len(results), 2)
+
+        # min_duration=3 → jen Praha (90 > 60), Brno 55 > 60 neplatí
+        response = self.client.get(self.catalog_url, {"min_duration": 3})
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        results = response.data["results"] if "results" in response.data else response.data
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0]["title"], "Vývojář v Praze")
+
+        # min_duration=4 → žádná (Praha 90 > 90 neplatí)
+        response = self.client.get(self.catalog_url, {"min_duration": 4})
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         results = response.data["results"] if "results" in response.data else response.data
         self.assertEqual(len(results), 0)
 
     def test_filter_by_max_duration(self):
-        """Filter practices by maximum duration (subject__min_hours <= value)."""
+        """max_duration=M ⇔ (end_date - start_date) <= 30*M dní."""
         self.client.force_authenticate(user=self.student)
-        # Both practices have subject with min_hours=480
-        # Use max_duration=480 → both qualify
-        response = self.client.get(self.catalog_url, {"max_duration": 480})
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
-        results = response.data["results"] if "results" in response.data else response.data
-        self.assertEqual(len(results), 2)
-
-        # Use max_duration=400 → no practices qualify
-        response = self.client.get(self.catalog_url, {"max_duration": 400})
+        # max_duration=1 → žádná (Brno 55 <= 30 neplatí)
+        response = self.client.get(self.catalog_url, {"max_duration": 1})
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         results = response.data["results"] if "results" in response.data else response.data
         self.assertEqual(len(results), 0)
+
+        # max_duration=2 → jen Brno (55 <= 60), Praha 90 <= 60 neplatí
+        response = self.client.get(self.catalog_url, {"max_duration": 2})
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        results = response.data["results"] if "results" in response.data else response.data
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0]["title"], "Java vývojář v Brně")
+
+        # max_duration=3 → obě (Praha 90 <= 90)
+        response = self.client.get(self.catalog_url, {"max_duration": 3})
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        results = response.data["results"] if "results" in response.data else response.data
+        self.assertEqual(len(results), 2)
 
     def test_filter_by_min_and_max_duration(self):
-        """Filter practices by both min and max duration simultaneously."""
+        """Kombinace min a max měsíců skutečné délky praxe."""
         self.client.force_authenticate(user=self.student)
-        # min_hours=480, so min_duration=400 AND max_duration=500 → should match
+        # min=2 AND max=3 → obě (Brno 2 měsíce, Praha 3 měsíce)
         response = self.client.get(
             self.catalog_url,
-            {"min_duration": 400, "max_duration": 500},
+            {"min_duration": 2, "max_duration": 3},
         )
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         results = response.data["results"] if "results" in response.data else response.data
         self.assertEqual(len(results), 2)
 
-        # min_duration=400 AND max_duration=450 → should NOT match (480 > 450)
+        # min=3 AND max=3 → jen Praha (90 dní)
         response = self.client.get(
             self.catalog_url,
-            {"min_duration": 400, "max_duration": 450},
+            {"min_duration": 3, "max_duration": 3},
         )
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         results = response.data["results"] if "results" in response.data else response.data
-        self.assertEqual(len(results), 0)
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0]["title"], "Vývojář v Praze")
+
+    def test_duration_filter_excludes_offers_without_dates(self):
+        """Nabídka bez start_date/end_date se při použití filtru vyřadí."""
+        Practice.objects.create(
+            title="Bez dat",
+            description="Bez termínu",
+            employer=self.employer,
+            subject=self.subject,
+            start_date=None,
+            end_date=None,
+            is_active=True,
+            approval_status=ApprovalStatus.APPROVED,
+            progress_status=ProgressStatus.NOT_STARTED,
+            workflow_state=PracticeWorkflowState.OPEN_FOR_APPLICATIONS,
+        )
+        self.client.force_authenticate(user=self.student)
+
+        for params in ({"min_duration": 1}, {"max_duration": 6}):
+            response = self.client.get(self.catalog_url, params)
+            self.assertEqual(response.status_code, status.HTTP_200_OK)
+            results = response.data["results"] if "results" in response.data else response.data
+            self.assertNotIn("Bez dat", [item["title"] for item in results])
 
     # ------------------------------------------------------------------
     # Capacity (has_capacity)

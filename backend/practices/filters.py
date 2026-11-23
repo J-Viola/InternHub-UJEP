@@ -1,5 +1,7 @@
+from datetime import timedelta
+
 import django_filters
-from django.db.models import F, Q
+from django.db.models import DateField, ExpressionWrapper, F, Q
 from rest_framework.exceptions import ValidationError
 
 from practices.models import EMPLOYMENT_TYPE_CHOICES, Practice
@@ -95,13 +97,27 @@ class PracticeFilter(django_filters.FilterSet):
         return queryset
 
     def filter_min_duration(self, queryset, name, value):
+        """Délka praxe v měsících: ceil((end_date - start_date).days / 30).
+
+        ``min_duration=N`` ⇔ (end_date - start_date) > 30*(N-1) dní.
+        Nabídky bez start_date/end_date se při použití filtru vyřadí.
+        """
         if value is not None:
-            return queryset.filter(subject__min_hours__gte=value)
+            threshold = ExpressionWrapper(
+                F("start_date") + timedelta(days=30 * (int(value) - 1)),
+                output_field=DateField(),
+            )
+            return queryset.exclude(start_date__isnull=True).exclude(end_date__isnull=True).filter(end_date__gt=threshold)
         return queryset
 
     def filter_max_duration(self, queryset, name, value):
+        """``max_duration=M`` ⇔ (end_date - start_date) <= 30*M dní."""
         if value is not None:
-            return queryset.filter(subject__min_hours__lte=value)
+            threshold = ExpressionWrapper(
+                F("start_date") + timedelta(days=30 * int(value)),
+                output_field=DateField(),
+            )
+            return queryset.exclude(start_date__isnull=True).exclude(end_date__isnull=True).filter(end_date__lte=threshold)
         return queryset
 
     def filter_has_capacity(self, queryset, name, value):

@@ -484,12 +484,16 @@ class ExternalPracticeSerializer(PracticeSkillsSemesterMixin, serializers.ModelS
     subject_id = serializers.PrimaryKeyRelatedField(queryset=Subject.objects.all(), source="subject", required=False, allow_null=True)
     start_date = FormattedDateField()
     end_date = FormattedDateField(required=False)
-    # povinná příloha s detaily praxe (PDF/DOCX, <= MAX_UPLOAD_SIZE).
+    # povinná příloha s detaily praxe (jen PDF, <= MAX_UPLOAD_SIZE).
     external_details_file = serializers.FileField(
         required=False,
         allow_null=True,
-        validators=[FileExtensionValidator(["pdf", "docx"]), validate_file_size, validate_file_content],
-        help_text="Soubor s detaily mimosystémové praxe (PDF/DOCX, max 10 MB) — povinné.",
+        validators=[
+            FileExtensionValidator(["pdf"], message="Povolený formát přílohy je pouze PDF."),
+            validate_file_size,
+            validate_file_content,
+        ],
+        help_text="Soubor s detaily mimosystémové praxe (PDF, max 10 MB) — povinné.",
     )
 
     class Meta:

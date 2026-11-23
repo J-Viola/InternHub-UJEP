@@ -245,9 +245,8 @@ class PracticeService:
                     actor=user,
                     target=student_practice,
                     notification_type=NotificationType.INFO,
-                    send_email=False,  # e-mail odložen níže (finding 7)
+                    send_email=False,  # lokalizovaný e-mail už odesílá notify_org_new_application
                 )
-                transaction.on_commit(lambda: NotificationService._send_email(contact_user, "NEW_APPLICATION", contact_message))
 
             ActionLogService.log(
                 user=user,
@@ -358,12 +357,16 @@ class PracticeService:
 
     @staticmethod
     @transaction.atomic
-    def transition_practice_state(practice, target_state, actor, reason=None) -> Practice:
+    def transition_practice_state(practice, target_state, actor, reason=None, notify_email: bool = True) -> Practice:
         """
         Validates and executes a transition of the practice workflow state.
 
         Uses PRACTICE_TRANSITIONS to determine allowed transitions.
         Raises ValueError if the transition is not permitted or the practice is cancelled.
+
+        ``notify_email=False`` potlačí generický e-mail z ``create_notification``
+        (používá se tam, kde lokalizovaný e-mail odesílá volající — jeden e-mail
+        na akci, A-L1-01).
         """
         practice = Practice.objects.select_for_update().get(pk=practice.pk)
         if practice.is_cancelled:
@@ -384,17 +387,26 @@ class PracticeService:
                 raise ValueError("OTEVRENI_VYHRADUJE_SCHVALENEMU_OBSAHU")
             practice.is_active = True
 
+        # Přechod přes /transition/ musí být úplná náhrada starého approve:
+        # stav schválení obsahu drží approval_status v souladu s workflow.
+        if target_state == PracticeWorkflowState.CONTENT_APPROVED:
+            practice.approval_status = ApprovalStatus.APPROVED
+        elif target_state == PracticeWorkflowState.CONTENT_REJECTED:
+            practice.approval_status = ApprovalStatus.REJECTED
+
         # Návrat k přepracování (CONTENT_REJECTED -> PENDING_CONTENT_APPROVAL):
         # inzerát se vrací do schvalovacího kolečka, takže i starý approval_status
         # musí být PENDING (jinak ho garant neuvidí a approve vrátí ALREADY_APPROVED).
         if target_state == PracticeWorkflowState.PENDING_CONTENT_APPROVAL:
             practice.approval_status = ApprovalStatus.PENDING
 
-        # CLOSED_FOR_APPLICATIONS must set closure metadata (was bypassed)
+        # CLOSED_FOR_APPLICATIONS must set closure metadata (was bypassed).
+        # C-05/H-08: ruční uzavření NEmění is_active — nabídka zůstává
+        # v přehledu organizace jako „Uzavřeno“ (stejně jako automatické uzavření).
         if target_state == PracticeWorkflowState.CLOSED_FOR_APPLICATIONS:
             practice.closed_for_applications_at = timezone.now()
             practice.closed_reason = ApplicationClosureReason.MANUAL
-            practice.is_active = False
+            practice.is_active = True
 
         practice.workflow_state = target_state
         practice.save()
@@ -405,8 +417,8 @@ class PracticeService:
             object_type="Practice",
             object_id=practice.pk,
             description=(
-                f"Prechod stavu praxe ID {practice.pk}: "
-                f"{current_state.name if current_state else 'None'} -> {target_state.name}" + (f" (duvod: {reason})" if reason else "")
+                f"Přechod stavu praxe ID {practice.pk}: "
+                f"{current_state.name if current_state else 'None'} -> {target_state.name}" + (f" (důvod: {reason})" if reason else "")
             ),
         )
 
@@ -421,6 +433,7 @@ class PracticeService:
                     actor=actor,
                     target=practice,
                     notification_type=NotificationType.SUCCESS,
+                    send_email=notify_email,
                 )
             elif target_state == PracticeWorkflowState.CONTENT_REJECTED:
                 NotificationService.create_notification(
@@ -430,6 +443,7 @@ class PracticeService:
                     actor=actor,
                     target=practice,
                     notification_type=NotificationType.ERROR,
+                    send_email=notify_email,
                 )
             elif target_state == PracticeWorkflowState.OPEN_FOR_APPLICATIONS:
                 NotificationService.create_notification(
@@ -439,6 +453,7 @@ class PracticeService:
                     actor=actor,
                     target=practice,
                     notification_type=NotificationType.SUCCESS,
+                    send_email=notify_email,
                 )
 
         return practice
@@ -471,7 +486,7 @@ class PracticeService:
             action_type=ActionLogType.STORNO,
             object_type="Practice",
             object_id=practice.pk,
-            description=f"Stornovana praxe ID {practice.pk}: {reason.strip()}",
+            description=f"Stornována praxe ID {practice.pk}: {reason.strip()}",
         )
 
         # --- Notify org contact ---
@@ -516,7 +531,9 @@ class PracticeService:
         practice.workflow_state = PracticeWorkflowState.CLOSED_FOR_APPLICATIONS
         practice.closed_for_applications_at = timezone.now()
         practice.closed_reason = reason
-        practice.is_active = False
+        # C-05/H-08: ruční uzavření nechává is_active=True — nabídka zůstává
+        # v přehledu organizace jako „Uzavřeno“.
+        practice.is_active = True
         practice.save()
 
         ActionLogService.log(
@@ -524,7 +541,7 @@ class PracticeService:
             action_type=ActionLogType.STATE_TRANSITION,
             object_type="Practice",
             object_id=practice.pk,
-            description=(f"Uzavreni sberu prhlas praxe ID {practice.pk}: " f"z duvodu {reason.name}"),
+            description=(f"Uzavření sběru přihlášek praxe ID {practice.pk}: z důvodu {reason.name}"),
         )
 
         org_contact = practice.contact_user

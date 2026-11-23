@@ -583,4 +583,5 @@ class PracticeViewTests(TestCase):
         self.assertEqual(self.practice.workflow_state, PracticeWorkflowState.CLOSED_FOR_APPLICATIONS)
         self.assertEqual(self.practice.closed_reason, ApplicationClosureReason.MANUAL)
         self.assertIsNotNone(self.practice.closed_for_applications_at)
-        self.assertFalse(self.practice.is_active)
+        # C-05/H-08: ruční uzavření nechává nabídku aktivní (viditelná jako „Uzavřeno“).
+        self.assertTrue(self.practice.is_active)
