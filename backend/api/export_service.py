@@ -16,6 +16,27 @@ def _academic_year_label(start_date) -> str:
     return f"{start_year}/{start_year + 1}"
 
 
+# Definice sloupců exportu na jednom místě: (klíč pro `columns`, česká hlavička).
+# Klíče jsou stabilní ASCII snake_case — přebírá je FE (WP-8).
+EXPORT_COLUMNS = [
+    ("student_practice_id", "ID přihlášky"),
+    ("student", "Student"),
+    ("student_email", "Email studenta"),
+    ("practice_title", "Praxe"),
+    ("organization", "Organizace"),
+    ("subject", "Obor / Předmět"),
+    ("workflow_state", "Stav workflow"),
+    ("application_date", "Datum přihlášky"),
+    ("start_date", "Od"),
+    ("end_date", "Do"),
+    ("hours_completed", "Dokončené hodiny"),
+    ("garant", "Garant"),
+    ("academic_year", "Akademický rok"),
+]
+
+EXPORT_COLUMN_KEYS = tuple(key for key, _ in EXPORT_COLUMNS)
+
+
 def _escape_formula_cell(value):
     """Prefix spreadsheet formula-leading text with an apostrophe."""
     if isinstance(value, str) and (value.startswith(("=", "+", "-", "@", "\t", "\r")) or value.lstrip().startswith(("=", "+", "-", "@"))):
@@ -154,8 +175,38 @@ class ExportService:
         return qs.count()
 
     @staticmethod
-    def _export_rows(queryset):
-        """Sdílená iterace řádků exportu (XLSX i CSV) včetně sloupce „Garant"."""
+    def resolve_columns(columns=None) -> list[str]:
+        """
+        Normalizuje výběr sloupců (``?columns=a,b``) do pořadí definice.
+
+        ``None``/prázdný výběr = všechny sloupce. Neznámý klíč → ``ValueError``
+        s českou hláškou (view z ní dělá 400).
+        """
+        if columns is None:
+            return list(EXPORT_COLUMN_KEYS)
+        if isinstance(columns, str):
+            requested = [part.strip() for part in columns.split(",") if part.strip()]
+        else:
+            requested = [str(part).strip() for part in columns if str(part).strip()]
+        if not requested:
+            return list(EXPORT_COLUMN_KEYS)
+        for key in requested:
+            if key not in EXPORT_COLUMN_KEYS:
+                raise ValueError(f"Neznámý sloupec exportu: {key}.")
+        selected = set(requested)
+        return [key for key in EXPORT_COLUMN_KEYS if key in selected]
+
+    @staticmethod
+    def column_headers(column_keys) -> list[str]:
+        """České hlavičky pro zvolené klíče sloupců (v daném pořadí)."""
+        labels = dict(EXPORT_COLUMNS)
+        return [labels[key] for key in column_keys]
+
+    @staticmethod
+    def _export_rows(queryset, column_keys=None):
+        """Sdílená iterace řádků exportu (XLSX i CSV) pro zvolené sloupce."""
+        if column_keys is None:
+            column_keys = EXPORT_COLUMN_KEYS
         memo = {}
         for sp in queryset.select_related(
             "user",
@@ -172,46 +223,31 @@ class ExportService:
                 except Exception:
                     pass
 
-            yield [
-                _escape_formula_cell(value)
-                for value in [
-                    sp.student_practice_id,
-                    sp.user.full_name if sp.user else "",
-                    sp.user.email if sp.user else "",
-                    sp.practice.title if sp.practice else "",
-                    sp.practice.employer.company_name if sp.practice and sp.practice.employer else "",
-                    subject_name,
-                    sp.workflow_status_label,
-                    str(sp.application_date) if sp.application_date else "",
-                    str(sp.practice.start_date) if sp.practice and sp.practice.start_date else "",
-                    str(sp.practice.end_date) if sp.practice and sp.practice.end_date else "",
-                    sp.hours_completed or 0,
-                    _garant_names_for_practice(sp.practice, memo),
-                    _academic_year_label(sp.practice.start_date if sp.practice else None),
-                ]
-            ]
+            values = {
+                "student_practice_id": sp.student_practice_id,
+                "student": sp.user.full_name if sp.user else "",
+                "student_email": sp.user.email if sp.user else "",
+                "practice_title": sp.practice.title if sp.practice else "",
+                "organization": sp.practice.employer.company_name if sp.practice and sp.practice.employer else "",
+                "subject": subject_name,
+                "workflow_state": sp.workflow_status_label,
+                "application_date": str(sp.application_date) if sp.application_date else "",
+                "start_date": str(sp.practice.start_date) if sp.practice and sp.practice.start_date else "",
+                "end_date": str(sp.practice.end_date) if sp.practice and sp.practice.end_date else "",
+                "hours_completed": sp.hours_completed or 0,
+                "garant": _garant_names_for_practice(sp.practice, memo) if "garant" in column_keys else "",
+                "academic_year": _academic_year_label(sp.practice.start_date if sp.practice else None),
+            }
+            yield [_escape_formula_cell(values[key]) for key in column_keys]
 
     @staticmethod
-    def generate_xlsx(queryset) -> bytes:
+    def generate_xlsx(queryset, columns=None) -> bytes:
+        column_keys = ExportService.resolve_columns(columns)
+        headers = ExportService.column_headers(column_keys)
+
         wb = openpyxl.Workbook()
         ws = wb.active
         ws.title = "Odborné praxe"
-
-        headers = [
-            "ID přihlášky",
-            "Student",
-            "Email studenta",
-            "Praxe",
-            "Organizace",
-            "Obor / Předmět",
-            "Stav workflow",
-            "Datum přihlášky",
-            "Od",
-            "Do",
-            "Dokončené hodiny",
-            "Garant",
-            "Akademický rok",
-        ]
 
         # Style header
         ws.append(headers)
@@ -221,7 +257,7 @@ class ExportService:
             cell.fill = header_fill
             cell.font = header_font
 
-        for row in ExportService._export_rows(queryset):
+        for row in ExportService._export_rows(queryset, column_keys):
             ws.append(row)
 
         # Auto-adjust column width
@@ -237,28 +273,14 @@ class ExportService:
         return bytes_data
 
     @staticmethod
-    def generate_csv(queryset) -> str:
+    def generate_csv(queryset, columns=None) -> str:
+        column_keys = ExportService.resolve_columns(columns)
         output = io.StringIO()
         writer = csv.writer(output)
 
-        headers = [
-            "ID přihlášky",
-            "Student",
-            "Email studenta",
-            "Praxe",
-            "Organizace",
-            "Obor / Předmět",
-            "Stav workflow",
-            "Datum přihlášky",
-            "Od",
-            "Do",
-            "Dokončené hodiny",
-            "Garant",
-            "Akademický rok",
-        ]
-        writer.writerow(headers)
+        writer.writerow(ExportService.column_headers(column_keys))
 
-        for row in ExportService._export_rows(queryset):
+        for row in ExportService._export_rows(queryset, column_keys):
             writer.writerow(row)
 
         return output.getvalue()

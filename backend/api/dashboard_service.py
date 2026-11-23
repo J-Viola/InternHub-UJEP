@@ -81,16 +81,31 @@ class DashboardService:
             approval_transition_filters |= Q(workflow_state=approval_state, **{f"{annotation_name}__lt": approval_cutoff})
 
         now = timezone.now()
+        contract_cutoff = now - timedelta(days=contract_overdue_days)
+        awaiting_contract_transition = (
+            ActionLog.objects.filter(
+                object_type="StudentPractice",
+                object_id=OuterRef("student_practice_id"),
+                action_type=ActionLogType.STATE_TRANSITION,
+                action_description__contains=f"-> {StudentPracticeWorkflowState.AWAITING_CONTRACT.name}",
+            )
+            .order_by("-action_date")
+            .values("action_date")[:1]
+        )
         risk_qs = (
             qs.annotate(
                 ended_entered_at=Coalesce(Subquery(ended_transition), "updated_at"),
+                awaiting_contract_entered_at=Coalesce(Subquery(awaiting_contract_transition), "updated_at"),
                 **approval_annotations,
             )
             .filter(
                 Q(workflow_state=StudentPracticeWorkflowState.STARTED.value, practice__end_date__lt=today)
                 | Q(workflow_state=StudentPracticeWorkflowState.ENDED.value, ended_entered_at__lt=now - timedelta(days=credit_alert_days))
                 | approval_transition_filters
-                | Q(workflow_state=StudentPracticeWorkflowState.AWAITING_CONTRACT.value, application_date__lt=today)
+                | Q(
+                    workflow_state=StudentPracticeWorkflowState.AWAITING_CONTRACT.value,
+                    awaiting_contract_entered_at__lt=contract_cutoff,
+                )
                 | Q(workflow_state=StudentPracticeWorkflowState.AWAITING_DOCUMENTS.value, contract_document__isnull=True)
             )
             .select_related("user", "practice", "practice__employer")
@@ -114,6 +129,10 @@ class DashboardService:
                 entered_at = getattr(sp, f"approval_entered_at_{approval_states.index(state.value)}")
                 if entered_at and entered_at < timezone.now() - timedelta(days=approval_stall_days):
                     risk_type, risk_reason = "APPROVAL_STALLED", f"Praxe čeká na schválení déle než {approval_stall_days} dní."
+            elif state == StudentPracticeWorkflowState.AWAITING_CONTRACT:
+                # A-L5-01: riziko až po prodlení se zasmluvněním.
+                risk_type = "MISSING_DOCUMENTS"
+                risk_reason = f"Smlouva po termínu déle než {contract_overdue_days} dní."
             if risk_type:
                 risk_items.append(
                     {
@@ -126,7 +145,7 @@ class DashboardService:
                         "risk_reason": risk_reason,
                     }
                 )
-            elif state in (StudentPracticeWorkflowState.AWAITING_CONTRACT, StudentPracticeWorkflowState.AWAITING_DOCUMENTS):
+            elif state == StudentPracticeWorkflowState.AWAITING_DOCUMENTS:
                 risk_items.append(
                     {
                         "student_practice_id": sp.student_practice_id,

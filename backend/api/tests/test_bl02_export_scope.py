@@ -2,8 +2,9 @@
 
 Defect area: GET /api/export-data/ (sync CSV/XLSX + async task) + /api/export/status/.
 
-- Prázdný scope (student bez předmětu, organizace bez profilu, neznámá role)
-  → 403 / prázdný výsledek, NIKDY globální export (baseline: 200 + cizí e-maily).
+- Prázdný scope (organizace bez profilu, neznámá role) → 403, NIKDY globální
+  export (baseline: 200 + cizí e-maily). Student bez přihlášek má platný
+  vlastní rozsah → 200 se souborem jen s hlavičkou (A-11).
 - Status filtr (workflow_state) musí být respektován; prázdný/neplatný → 400.
 - Cizí uživatel nedostane stav exportu ani download_url.
 - Async task se scopuje vždy (fail-closed).
@@ -148,23 +149,28 @@ class DataExportScopeTests(TestCase):
         return ids
 
     # ------------------------------------------------------------------
-    # Fail-closed: prázdný scope → 403, nikdy globální export (BE-003)
+    # Fail-closed: účet bez rozsahu → 403, nikdy globální export (BE-003).
+    # Uživatel s rozsahem a prázdným výsledkem dostane 200 jen s hlavičkou (A-11).
     # ------------------------------------------------------------------
 
-    def test_student_without_subjects_csv_denied(self):
-        """Audit probe BE-003: student bez UserSubject → 403, žádný cizí řádek."""
+    def test_student_without_practices_gets_header_only_csv(self):
+        """A-11: student má vlastní rozsah (byť prázdný) → 200 se souborem jen
+        s hlavičkou, žádný cizí řádek (dříve 403)."""
         self.client.force_authenticate(user=self.student_no_subjects)
         response = self.client.get("/api/export-data/?format=csv")
 
-        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.status_code, 200)
+        lines = response.content.decode("utf-8").splitlines()
+        self.assertEqual(len(lines), 1)
+        self.assertIn("ID přihlášky", lines[0])
         self.assertNotIn(STARTED_MARKER.encode(), response.content)
         self.assertNotIn(FOREIGN_DEPT_MARKER.encode(), response.content)
 
-    def test_student_without_subjects_xlsx_denied(self):
+    def test_student_without_practices_gets_header_only_xlsx(self):
         self.client.force_authenticate(user=self.student_no_subjects)
         response = self.client.get("/api/export-data/?format=xlsx")
 
-        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.status_code, 200)
         self.assertNotIn(STARTED_MARKER.encode(), response.content)
 
     def test_unknown_role_denied(self):

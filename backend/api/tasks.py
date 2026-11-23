@@ -6,7 +6,7 @@ from student_practices.models import StudentPractice
 
 
 @shared_task(name="export_data_async")
-def export_data_async(export_id: str, filters: dict, fmt: str, user_id: int | None = None):
+def export_data_async(export_id: str, filters: dict, fmt: str, user_id: int | None = None, columns=None):
     """
     Celery task pro asynchronní export dat.
 
@@ -16,6 +16,7 @@ def export_data_async(export_id: str, filters: dict, fmt: str, user_id: int | No
         fmt: "xlsx" nebo "csv".
         user_id: PK uživatele, který export založil — scoping + notifikace
             o dokončení (garant/profesor → jen praxe svého departmentu).
+        columns: volitelné klíče sloupců (``?columns=a,b``); None = všechny.
     """
     try:
         # Ownership marker (MAJOR-3): založení exportu vždy doloží žadatele,
@@ -38,9 +39,9 @@ def export_data_async(export_id: str, filters: dict, fmt: str, user_id: int | No
         qs = ExportService.apply_filters(qs, filters)
 
         if fmt == "csv":
-            result = ExportService.generate_csv(qs)
+            result = ExportService.generate_csv(qs, columns)
         else:
-            result = ExportService.generate_xlsx(qs)
+            result = ExportService.generate_xlsx(qs, columns)
 
         # Ulož výsledek do cache po dobu 1 hodiny
         cache.set(f"export_{export_id}", result, timeout=3600)

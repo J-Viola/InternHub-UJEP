@@ -9,8 +9,9 @@ from django.conf import settings
 from django.core import management
 from django.db import connection
 from django.http import FileResponse, Http404, HttpResponse, JsonResponse
-from drf_spectacular.utils import OpenApiResponse, extend_schema
-from rest_framework import generics
+from drf_spectacular.types import OpenApiTypes
+from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema
+from rest_framework import generics, status
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
@@ -447,6 +448,29 @@ class DataExportView(APIView):
         renderers = self.get_renderers()
         return (renderers[0], renderers[0].media_type)
 
+    @extend_schema(
+        parameters=[
+            OpenApiParameter(
+                name="columns",
+                type=OpenApiTypes.STR,
+                location=OpenApiParameter.QUERY,
+                required=False,
+                description=(
+                    "Čárkou oddělené klíče sloupců exportu; prázdná hodnota = všechny. "
+                    "Pořadí ve výstupu odpovídá definici, ne parametru. "
+                    "BDD „termín“ = start_date + end_date. "
+                    "Dostupné klíče: student_practice_id, student, student_email, practice_title, "
+                    "organization, subject, workflow_state, application_date, start_date, end_date, "
+                    "hours_completed, garant, academic_year."
+                ),
+            ),
+        ],
+        responses={
+            200: OpenApiResponse(description="Soubor XLSX/CSV (při prázdném výsledku jen hlavička)."),
+            202: OpenApiResponse(description="Export se zpracovává asynchronně."),
+            400: OpenApiResponse(description="Neznámý sloupec exportu."),
+        },
+    )
     def get(self, request):
         from api.export_service import ExportService
         from student_practices.models import (
@@ -486,6 +510,12 @@ class DataExportView(APIView):
             else:
                 academic_year = None
 
+            # R-06: volitelný výběr sloupců (?columns=a,b). Neznámý klíč → 400.
+            try:
+                column_keys = ExportService.resolve_columns(params.get("columns"))
+            except ValueError as exc:
+                return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
             filters = {
                 "year": year,
                 "academic_year": academic_year,
@@ -515,13 +545,8 @@ class DataExportView(APIView):
             # Zjisti počet záznamů
             count = ExportService.get_count(filters, dept_ids=dept_ids, employer=org_employer, owner_user=owner_user)
 
-            # Fail-closed (BE-003): žádné autorizované řádky → prázdná množina
-            # = deny (403), ne prázdný „úspěch" a nikdy globální export.
-            if count == 0:
-                return Response(
-                    {"detail": "Pro váš účet neexistuje žádný exportní rozsah."},
-                    status=403,
-                )
+            # A-11: prázdný výsledek není chyba rozsahu — uživatel s rozsahem
+            # dostane soubor jen s hlavičkou (403 výše zůstává jen pro účet bez rozsahu).
 
             # Pokud >500, deleguj na Celery task — scoping se aplikuje uvnitř tasku
             # (předává se user_id; viz api/tasks.py export_data_async).
@@ -541,13 +566,15 @@ class DataExportView(APIView):
                 # se "pending" zapsal po něm, přepsal by výsledek a export by
                 # zůstal navždy "pending".
                 cache.set(f"export_{export_id}_status", "pending", timeout=3600)
-                export_data_async.delay(export_id, filters, fmt, user.pk)
+                export_data_async.delay(export_id, filters, fmt, user.pk, column_keys)
                 return Response(
                     {
                         "export_id": export_id,
                         "status": "processing",
                         "total_count": count,
-                    }
+                        "message": "Export se zpracovává. Budete notifikováni po dokončení.",
+                    },
+                    status=status.HTTP_202_ACCEPTED,
                 )
 
             # Synchronní export pro ≤500 záznamů (scope = stejný guard jako count)
@@ -556,12 +583,12 @@ class DataExportView(APIView):
             qs = ExportService.apply_filters(qs, filters)
 
             if fmt == "csv":
-                csv_content = ExportService.generate_csv(qs)
+                csv_content = ExportService.generate_csv(qs, column_keys)
                 response = HttpResponse(csv_content, content_type="text/csv; charset=utf-8")
                 response["Content-Disposition"] = 'attachment; filename="praxe_export.csv"'
                 return response
             else:
-                xlsx_bytes = ExportService.generate_xlsx(qs)
+                xlsx_bytes = ExportService.generate_xlsx(qs, column_keys)
                 response = HttpResponse(
                     xlsx_bytes,
                     content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",

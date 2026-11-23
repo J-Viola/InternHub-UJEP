@@ -12,7 +12,7 @@ Pokryté řádky matice:
 5. neschválená organizace → create/edit inzerátu je 403 EMPLOYER_NOT_APPROVED,
 6. profesor jiné katedry → přihlášky ani export cizí katedry,
 7. student → endpointy garanta (transition, dashboard) vrací 403; export studenta
-   je own-scope (200 s vlastními řádky, 403 bez přihlášek — MAJOR-2),
+   je own-scope (200 s vlastními řádky, 200 s prázdným souborem bez přihlášek — A-11),
 8. refresh cookie smazaného uživatele → 401.
 
 Poznámka k nálezům: testy, které úmyslně porovnávají matici L1 s aktuální
@@ -301,7 +301,8 @@ class PermissionMatrixUATTests(BL02FixtureMixin, TestCase):
         """L1 řádek 7: student → transition/dashboard musí dostat 403.
 
         Export je záměrně mimo tento seznam: F-14 / MAJOR-2 mu dává vlastní
-        own-scope testy (200 s vlastními řádky, 403 bez přihlášek).
+        own-scope testy (200 s vlastními řádky, 200 s prázdným souborem bez
+        přihlášek — A-11).
         """
         # Vlastní přihláška, aby transition i dashboard měly nad čím běžet.
         self.make_sp(self.student_owner, state=StudentPracticeWorkflowState.APPLIED)
@@ -341,12 +342,15 @@ class PermissionMatrixUATTests(BL02FixtureMixin, TestCase):
         self.assertNotIn(foreign_sp.student_practice_id, self._exported_ids(response))
         self.assertNotIn(FOREIGN_STUDENT_EMAIL.encode(), response.content)
 
-    def test_student_export_without_applications_is_denied(self):
-        """F-14: student bez přihlášek → 403 (export je fail-closed při count == 0)."""
+    def test_student_export_without_applications_returns_empty_file(self):
+        """A-11: student bez přihlášek má platný vlastní rozsah → 200 se souborem
+        jen s hlavičkou (dříve 403), žádná cizí data."""
         self.client.force_authenticate(user=self.foreign_student)
         response = self.client.get("/api/export-data/?format=csv")
 
-        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(response.content.decode("utf-8").splitlines()), 1)
+        self.assertEqual(self._exported_ids(response), set())
         self.assertNotIn(FOREIGN_STUDENT_EMAIL.encode(), response.content)
 
     def test_vk_dashboard_returns_200(self):
