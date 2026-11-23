@@ -154,8 +154,8 @@ describe("ExternalPracticeForm podle BDD UC02", () => {
     expect(screen.queryByText("Adresa")).not.toBeInTheDocument();
     expect(screen.queryByText("Náplň práce")).not.toBeInTheDocument();
     expect(screen.queryByText("Vytvořit praxi")).not.toBeInTheDocument();
-    expect(screen.getByText("0,5 úvazku (80 h)")).toBeInTheDocument();
-    expect(screen.getByText("1 úvazek (160 h)")).toBeInTheDocument();
+    expect(screen.getByText("0,5 úvazku (4 h denně)")).toBeInTheDocument();
+    expect(screen.getByText("1 úvazek (8 h denně)")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Odeslat ke schválení" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Vyhledat v registru ARES" })).toBeInTheDocument();
   });

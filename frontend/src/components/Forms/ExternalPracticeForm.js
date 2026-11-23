@@ -127,8 +127,8 @@ export default function ExternalPracticeForm({
   };
 
   const coefficientOptions = [
-    { label: "0,5 úvazku (80 h)", value: "0.5" },
-    { label: "1 úvazek (160 h)", value: "1" },
+    { label: "0,5 úvazku (4 h denně)", value: "0.5" },
+    { label: "1 úvazek (8 h denně)", value: "1" },
   ];
 
   const availablePositions = [
