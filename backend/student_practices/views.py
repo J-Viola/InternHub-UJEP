@@ -12,7 +12,7 @@ from drf_spectacular.utils import (
     extend_schema,
     extend_schema_view,
 )
-from notifications.services import EmailService
+from notifications.services import EmailService, NotificationService
 from rest_framework import generics, serializers, status
 from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 from rest_framework.generics import get_object_or_404
@@ -51,7 +51,7 @@ from student_practices.services import (
 )
 from users.action_log import ActionLogService
 from users.constants import ActionLogType
-from users.models import ActionLog, ApprovalStatus, InvalidStagTicketError, OrganizationUser, StudentUser
+from users.models import ActionLog, InvalidStagTicketError, OrganizationUser, StudentUser
 from users.permissions import (
     CanCancelStudentPractice,
     IsAdminUser,
@@ -202,7 +202,10 @@ class EmployerInvitationApprovalView(APIView):
 @extend_schema_view(
     get=extend_schema(
         summary="List pending student practices (Admin)",
-        description="Returns a list of all student practices with PENDING approval status. **Permissions: Admin/Staff**",
+        description=(
+            "Returns student practices awaiting a decision — `workflow_state` APPLIED or "
+            "AWAITING_CONTENT_APPROVAL (not `approval_status`). **Permissions: Admin/Staff or teacher/garant**"
+        ),
         tags=["Student Practices - Admin"],
     )
 )
@@ -221,7 +224,15 @@ class AdminPracticeListView(generics.ListAPIView):
 
     def get_queryset(self):
         user = self.request.user
-        qs = StudentPractice.objects.filter(approval_status=ApprovalStatus.PENDING, is_cancelled=False).select_related(
+        # A-L2-04/A-L4-01: „Nevyřízené“ = akční stavy workflow, ne approval_status
+        # (ten zůstává PENDING až do CONTRACTED, takže vyřízené řádky nemizely).
+        qs = StudentPractice.objects.filter(
+            workflow_state__in=[
+                StudentPracticeWorkflowState.APPLIED,
+                StudentPracticeWorkflowState.AWAITING_CONTENT_APPROVAL,
+            ],
+            is_cancelled=False,
+        ).select_related(
             "user",
             "practice__subject__department",
             "practice__employer",
@@ -248,8 +259,9 @@ class ProfessorApplicationsView(generics.ListAPIView):
     @extend_schema(
         summary="Get pending applications for professor",
         description=(
-            "Returns a list of all pending student applications that the logged-in professor "
-            "is authorized to approve (as department head, subject manager, or teacher). "
+            "Returns student applications awaiting a decision that the logged-in professor "
+            "is authorized to approve — `workflow_state` APPLIED or AWAITING_CONTENT_APPROVAL "
+            "(as department head, subject manager, or teacher). "
             "**Permissions: Professor User**"
         ),
         tags=["Student Practices"],
@@ -280,7 +292,14 @@ class ProfessorApplicationsView(generics.ListAPIView):
         filters |= Q(practice__subject_id__in=subject_ids)
 
         return (
-            StudentPractice.objects.filter(filters, approval_status=ApprovalStatus.PENDING, is_cancelled=False)
+            StudentPractice.objects.filter(
+                filters,
+                workflow_state__in=[
+                    StudentPracticeWorkflowState.APPLIED,
+                    StudentPracticeWorkflowState.AWAITING_CONTENT_APPROVAL,
+                ],
+                is_cancelled=False,
+            )
             .select_related(
                 "user",
                 "practice__subject__department",
@@ -293,15 +312,30 @@ class ProfessorApplicationsView(generics.ListAPIView):
 class StudentPracticeListView(generics.ListAPIView):
     @extend_schema(
         summary="List student practices by practice ID",
-        description="Returns all student practices (applications) for a specific practice. **Permissions: Authenticated User**",
+        description=(
+            "Returns all student practices (applications) for a specific practice. "
+            "Organization users only see applications for their own practice. "
+            "**Permissions: Stag teacher, garant, admin, or organization owner of the practice**"
+        ),
         tags=["Student Practices"],
     )
     def get(self, request, *args, **kwargs):
         return super().get(request, *args, **kwargs)
 
-    permission_classes = [IsAuthenticated, IsStagTeacher | IsGarantPraxe | IsAdminUser]
+    # A-L3-04: organizace se přes `/praxe` → „Zobrazit přihlášky“ → karta praxe
+    # potřebuje tento endpoint; role se proto ověřuje v get_queryset, kde je
+    # známá i konkrétní praxe (organizace jen vlastní nabídka).
+    permission_classes = [IsAuthenticated]
     serializer_class = ListStudentPracticeSerializer
     pagination_class = StandardResultsSetPagination
+
+    def _has_school_role(self, user) -> bool:
+        """Stejné rolové pravidlo jako dřívější class-level permission."""
+        return (
+            IsStagTeacher().has_permission(self.request, self)
+            or IsGarantPraxe().has_permission(self.request, self)
+            or IsAdminUser().has_permission(self.request, self)
+        )
 
     def get_queryset(self):
         # Tohle má být probíhajících praxí po prokliknutí na specifickou praxi
@@ -314,6 +348,18 @@ class StudentPracticeListView(generics.ListAPIView):
         practice = Practice.objects.filter(practice_id=practice_id).first()
         if not practice:
             raise NotFound({"error": "Practice not found"})
+
+        # A-L3-04: organizace smí jen vlastní nabídku (stejné pravidlo jako
+        # IsStudentPracticeAccessible), pro cizí praxi 403 bez úniku dat.
+        # Superuser (admin) je vyhodnocen první — nemá vazbu na organizaci.
+        if user.is_superuser:
+            pass
+        elif isinstance(user, OrganizationUser):
+            employer_profile = getattr(user, "employer_profile", None)
+            if employer_profile is None or practice.employer_id != employer_profile.pk:
+                raise PermissionDenied("K této praxi nemáte přístup.")
+        elif not self._has_school_role(user):
+            raise PermissionDenied("K této akci nemáte oprávnění.")
 
         # Filter student practices by practice_id with select_related for optimization
         qs = (
@@ -347,7 +393,8 @@ class OrganizationApplicationsView(generics.ListAPIView):
     @extend_schema(
         summary="Get pending applications for organization",
         description=(
-            "Returns a list of all pending student applications for the practices belonging to the logged-in organization. "
+            "Returns student applications for the practices belonging to the logged-in organization "
+            "that wait for its decision — `workflow_state` PRELIMINARY_APPROVED. "
             "**Permissions: Organization User**"
         ),
         tags=["Student Practices"],
@@ -362,10 +409,10 @@ class OrganizationApplicationsView(generics.ListAPIView):
         if not employer_profile:
             return StudentPractice.objects.none()
 
-        # Najdi všechny přihlášky na praxe patřící této organizaci, pouze s approval_status PENDING
+        # A-L2-04: organizace řeší jen přihlášky čekající na její rozhodnutí.
         return StudentPractice.objects.filter(
             practice__employer=employer_profile,
-            approval_status=ApprovalStatus.PENDING,
+            workflow_state=StudentPracticeWorkflowState.PRELIMINARY_APPROVED,
             is_cancelled=False,
         ).select_related(
             "user",
@@ -584,6 +631,8 @@ class StudentPracticeUploadDocumentView(APIView):
             document.save(update_fields=["status", "review_note"])
 
         transaction.on_commit(lambda: EmailService.notify_professors_document_upload(document))
+        # A-L3-03: vedle e-mailu i in-app notifikace garantovi (e-mail zůstává jeden).
+        transaction.on_commit(lambda: NotificationService.notify_garant_document_uploaded(document))
 
         ActionLogService.log(
             user=request.user,

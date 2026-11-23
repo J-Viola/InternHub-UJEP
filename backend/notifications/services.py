@@ -880,6 +880,54 @@ class NotificationService:
         transaction.on_commit(lambda: EmailService.notify_garant_new_application_email(student_practice))
 
     @staticmethod
+    def notify_garant_document_uploaded(document):
+        """Student nahrál dokument → in-app notifikace garantům (verb DOCUMENT_UPLOADED).
+
+        E-mail k nahrání dokumentu zůstává doménový
+        (``EmailService.notify_professors_document_upload``), tato metoda
+        vytváří jen in-app řádky (``send_email=False``) s odkazem na kartu praxe.
+        """
+        from student_practices.models import DocumentType
+
+        document_type_labels = {
+            DocumentType.CONTRACT: "Návrh smlouvy",
+            DocumentType.CONTENT: "Náplň stáže",
+            DocumentType.FEEDBACK: "Zpětná vazba",
+        }
+
+        student_practice = getattr(document, "student_practice", None)
+        if student_practice is None:
+            return
+
+        recipients = NotificationService.resolve_garant_recipients(student_practice)
+        if not recipients:
+            logger.warning(
+                "No garant recipients resolved for DOCUMENT_UPLOADED (sp=%s)",
+                getattr(student_practice, "student_practice_id", None),
+            )
+            return
+
+        practice = student_practice.practice
+        student = student_practice.user
+        practice_title = practice.title if practice else "N/A"
+        student_name = student.full_name if student else "N/A"
+        document_label = document_type_labels.get(document.document_type, str(document.document_type))
+        message = (
+            f"Student {student_name} nahrál nový dokument '{document_label}' k praxi '{practice_title}'.\n"
+            f"Dokument najdete v systému InternHub."
+        )
+        for recipient in recipients:
+            NotificationService.create_notification(
+                recipient=recipient,
+                verb="DOCUMENT_UPLOADED",
+                message=message,
+                actor=student,
+                target=document,
+                send_email=False,
+                url=f"/karta-praxe/{student_practice.student_practice_id}",
+            )
+
+    @staticmethod
     def notify_garant_cancellation(student_practice):
         """Storno praxe studentem → notifikace garantů (verb CANCELLATION_GARANT)."""
         recipients = NotificationService.resolve_garant_recipients(student_practice)

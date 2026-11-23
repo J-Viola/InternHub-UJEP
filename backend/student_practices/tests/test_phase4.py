@@ -1,6 +1,7 @@
 from datetime import date, timedelta
 
 from django.core.management import call_command
+from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APITestCase
 
@@ -184,6 +185,15 @@ class Phase4FullTestSuite(APITestCase):
             start_date=date.today(),
             end_date=date.today() + timedelta(days=30),
         )
+        # H-05: „znovu odeslat“ vyžaduje nový dokument přihlášky.
+        from student_practices.models import DocumentStatus, DocumentType, UploadedDocument
+
+        content = UploadedDocument.objects.create(
+            document_type=DocumentType.CONTENT,
+            status=DocumentStatus.PENDING,
+            uploaded_at=timezone.now(),
+        )
+        StudentPractice.objects.filter(pk=sp.pk).update(content_document=content)
         from student_practices.services import StudentPracticeService
 
         sp = StudentPracticeService.transition_student_practice_state(

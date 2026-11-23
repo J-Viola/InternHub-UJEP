@@ -21,6 +21,7 @@ from datetime import date, timedelta
 from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase
+from django.utils import timezone
 from notifications.models import Notification
 from rest_framework.test import APIClient
 from test_support.contracts import approve_contract_document
@@ -722,6 +723,13 @@ class RepairTransitionAuthorizationTests(BL02FixtureMixin, TestCase):
     def test_owner_student_repairs_content_rejected(self):
         external = self.make_external_practice()
         sp = self.make_sp(self.student_owner, practice=external, state=StudentPracticeWorkflowState.CONTENT_REJECTED)
+        # H-05: opětovné odeslání vyžaduje nový dokument — student ho nahrál.
+        content = UploadedDocument.objects.create(
+            document_type=DocumentType.CONTENT,
+            status=DocumentStatus.PENDING,
+            uploaded_at=timezone.now(),
+        )
+        StudentPractice.objects.filter(pk=sp.pk).update(content_document=content)
 
         response = self._transition(self.student_owner, sp, StudentPracticeWorkflowState.AWAITING_CONTENT_APPROVAL)
 

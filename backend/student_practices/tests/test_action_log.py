@@ -229,7 +229,7 @@ class StudentPracticeActionLogTests(TestCase):
             action_type=ActionLogType.STORNO,
         )
         self.assertGreaterEqual(len(logs), 1)
-        self.assertIn("stahl", logs[0].action_description.lower())
+        self.assertIn("stáhl", logs[0].action_description.lower())
 
     # ------------------------------------------------------------------
     # 4) Document upload → ActionLog

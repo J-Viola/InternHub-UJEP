@@ -477,8 +477,13 @@ class TransitionStudentPracticeSerializer(serializers.Serializer):
             StudentPracticeWorkflowState.CONTENT_REJECTED.value,
             StudentPracticeWorkflowState.DOCUMENTS_REJECTED.value,
         )
-        if target_state in rejecting and not data.get("reason", "").strip():
-            raise serializers.ValidationError({"reason": "Důvod zamítnutí je povinný."})
+        if target_state in rejecting:
+            reason = (data.get("reason") or "").strip()
+            if not reason:
+                raise serializers.ValidationError({"reason": "Důvod zamítnutí je povinný."})
+            # A-L2-01: minimální délka důvodu se hlídá i na serveru (FE má stejnou hlášku).
+            if len(reason) < 10:
+                raise serializers.ValidationError({"reason": "Důvod zamítnutí musí mít alespoň 10 znaků."})
         return data
 
 

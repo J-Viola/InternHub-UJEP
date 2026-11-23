@@ -156,6 +156,51 @@ def _record_cancelled_from_state(sp):
         sp.cancelled_from_state = sp.workflow_state
 
 
+def _content_rejected_at(sp):
+    """Čas posledního přechodu do CONTENT_REJECTED (ActionLog; fallback ``updated_at``)."""
+    from users.models import ActionLog
+
+    try:
+        log = (
+            ActionLog.objects.filter(
+                object_type="StudentPractice",
+                object_id=sp.student_practice_id,
+                action_type=ActionLogType.STATE_TRANSITION,
+                action_description__contains="-> CONTENT_REJECTED",
+            )
+            .order_by("-action_date")
+            .first()
+        )
+    except Exception:
+        logger.warning(
+            "Nepodařilo se zjistit čas zamítnutí obsahu (ActionLog) pro SP %s — používám updated_at.",
+            getattr(sp, "student_practice_id", None),
+            exc_info=True,
+        )
+        log = None
+
+    if log is not None and log.action_date is not None:
+        return log.action_date
+    return sp.updated_at
+
+
+def has_new_document_since_content_rejection(sp) -> bool:
+    """H-05: byl po zamítnutí obsahu nahrán NOVÝ dokument obsahu praxe?
+
+    Rozhoduje jen ``content_document`` přihlášky: jeho ``uploaded_at`` musí být
+    striktně po čase posledního přechodu do CONTENT_REJECTED. Jiné dokumenty
+    (smlouva, závěrečná zpráva) ani změny nabídky opětovné odeslání neodemykají;
+    novou přílohu individuální praxe řeší formulář z WP-13 (obchází kontrolu
+    parametrem ``require_new_document=False``).
+    """
+    rejected_at = _content_rejected_at(sp)
+    if rejected_at is None:
+        return False
+
+    document = sp.content_document
+    return document is not None and document.uploaded_at is not None and document.uploaded_at > rejected_at
+
+
 def is_late_submission(sp) -> bool:
     """True, pokud je dokument nahrán po lhůtě odevzdání dokumentace.
 
@@ -471,7 +516,7 @@ def withdraw_student_practice(sp, actor):
         action_type=ActionLogType.STORNO,
         object_type="StudentPractice",
         object_id=sp.student_practice_id,
-        description=(f"Student stahl zadost ID {sp.student_practice_id}: " f"{old_state.name if old_state else 'None'} -> REJECTED"),
+        description=(f"Student stáhl žádost ID {sp.student_practice_id}: " f"{old_state.name if old_state else 'None'} -> REJECTED"),
     )
 
     # Notify garant (subject manager)
@@ -522,6 +567,15 @@ def _check_transition_role(actor, from_state, to_state, sp) -> None:
     # Admin / superuser — always allowed
     if getattr(actor, "is_superuser", False):
         return
+
+    # H-04 / R-08: zamítnutí zasmluvněné nebo ukončené praxe je vyhrazeno
+    # jen administrátorovi (superuser) — ostatní role odmítnuty stejně jako
+    # u nepovolených přechodů (403), dřív než jejich rolové hlášky.
+    if (
+        from_state in (StudentPracticeWorkflowState.CONTRACTED, StudentPracticeWorkflowState.ENDED)
+        and to_state == StudentPracticeWorkflowState.REJECTED
+    ):
+        raise PermissionDenied("Zamítnutí zasmluvněné nebo ukončené praxe je vyhrazeno administrátorovi.")
 
     if isinstance(actor, StudentUser):
         allowed = [
@@ -646,7 +700,7 @@ class StudentPracticeService:
     @staticmethod
     @retry_on_deadlock
     @transaction.atomic
-    def transition_student_practice_state(sp, target_state, actor, reason=None, check_role=True):
+    def transition_student_practice_state(sp, target_state, actor, reason=None, check_role=True, require_new_document=True):
         """
         Transition a StudentPractice through the workflow state machine.
 
@@ -656,6 +710,10 @@ class StudentPracticeService:
         ``check_role=False`` používají interní automatické posuny po již
         autorizovaném review dokumentu (review smí i vyučující předmětu bez
         VY/VK); ostatní guardy, ActionLog i notifikace zůstávají.
+
+        ``require_new_document=False`` vypíná H-05 kontrolu nového dokumentu při
+        opětovném odeslání obsahu (používá formulář individuální praxe, který
+        dokument nahrává sám v rámci stejné akce).
         """
         # Refetch with row lock to prevent race conditions
         sp = lock_student_practice(sp.pk)
@@ -708,6 +766,16 @@ class StudentPracticeService:
                 raise PermissionDenied("Terminální zamítnutí opravného cyklu je vyhrazeno administrátorovi.")
             if not (reason or "").strip():
                 raise ValueError("Pro terminální zamítnutí je povinný důvod.")
+
+        # --- H-05: „znovu odeslat“ po zamítnutí obsahu vyžaduje nový dokument ---
+        if (
+            require_new_document
+            and sp.workflow_state == StudentPracticeWorkflowState.CONTENT_REJECTED
+            and target_state == StudentPracticeWorkflowState.AWAITING_CONTENT_APPROVAL
+            and isinstance(actor, StudentUser)
+            and not has_new_document_since_content_rejection(sp)
+        ):
+            raise ValueError("Před opětovným odesláním nahrajte opravený dokument.")
 
         # --- BE-004 / BL-004 / BL-10 Q3: dokončení jen se schválenými hodnotícími podklady ---
         if sp.workflow_state == StudentPracticeWorkflowState.ENDED and target_state == StudentPracticeWorkflowState.COMPLETED:
@@ -778,8 +846,8 @@ class StudentPracticeService:
                 object_type="StudentPractice",
                 object_id=sp.student_practice_id,
                 description=(
-                    f"Katedra schvalila prihlasku ID {sp.student_practice_id} "
-                    f"(prechod {StudentPracticeWorkflowState.APPLIED.name} -> "
+                    f"Katedra schválila přihlášku ID {sp.student_practice_id} "
+                    f"(přechod {StudentPracticeWorkflowState.APPLIED.name} -> "
                     f"{StudentPracticeWorkflowState.PRELIMINARY_APPROVED.name})"
                 ),
             )
@@ -802,8 +870,8 @@ class StudentPracticeService:
                 object_type="StudentPractice",
                 object_id=sp.student_practice_id,
                 description=(
-                    f"Prihlaska ID {sp.student_practice_id} zamitnuta "
-                    f"(prechod {sp.workflow_state.name} -> "
+                    f"Přihláška ID {sp.student_practice_id} zamítnuta "
+                    f"(přechod {sp.workflow_state.name} -> "
                     f"{StudentPracticeWorkflowState.REJECTED.name})"
                 ),
             )
@@ -842,7 +910,7 @@ class StudentPracticeService:
                 object_id=sp.student_practice_id,
                 description=(
                     f"Praxe ID {sp.student_practice_id} nebyla úspěšně dokončena "
-                    f"(prechod {StudentPracticeWorkflowState.ENDED.name} -> "
+                    f"(přechod {StudentPracticeWorkflowState.ENDED.name} -> "
                     f"{StudentPracticeWorkflowState.REJECTED.name})"
                 ),
             )
@@ -1332,7 +1400,7 @@ class StudentPracticeService:
             object_type="StudentPractice",
             object_id=sp.student_practice_id,
             description=(
-                f"Stornovana prihlaska ID {sp.student_practice_id} (původní stav: {old_state_name}); "
+                f"Stornovaná přihláška ID {sp.student_practice_id} (původní stav: {old_state_name}); "
                 f"datum: {sp.cancelled_at.date().isoformat()}; důvod: {sp.cancellation_reason}"
             ),
         )
@@ -1399,7 +1467,7 @@ class StudentPracticeService:
             object_type="StudentPractice",
             object_id=sp.student_practice_id,
             description=(
-                f"Automaticky prechod po uploadu smluvniho dokumentu ID "
+                f"Automaticky přechod po uploadu smluvního dokumentu ID "
                 f"{sp.student_practice_id}: {old_state.name} -> "
                 f"{StudentPracticeWorkflowState.AWAITING_DOCUMENTS.name}"
             ),
@@ -1529,8 +1597,8 @@ class StudentPracticeService:
             object_type="StudentPractice",
             object_id=sp.student_practice_id,
             description=(
-                f"Student (aktér #{student.pk}) se znovu prihlasil na praxi ID {practice_id} "
-                f"(nova prihlaska ID {sp.student_practice_id})"
+                f"Student (aktér #{student.pk}) se znovu přihlásil na praxi ID {practice_id} "
+                f"(nová přihláška ID {sp.student_practice_id})"
             ),
         )
 

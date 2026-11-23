@@ -83,4 +83,17 @@ class Command(BaseCommand):
                             notification_type=NotificationType.INFO,
                         )
 
+                    # H-06: výzva mentorovi (kontaktní osobě nabídky) k hodnocení.
+                    # Bez studenta (anonymizovaný/smazaný účet) se mentor neoslovuje.
+                    contact_user = getattr(sp.practice, "contact_user", None) if sp.practice else None
+                    if contact_user is not None and sp.user is not None:
+                        NotificationService.create_notification(
+                            recipient=contact_user,
+                            verb="EVALUATION_REQUESTED",
+                            message=(f"Praxe studenta {sp.user.full_name} skončila. Vyplňte prosím hodnocení."),
+                            target=sp,
+                            notification_type=NotificationType.INFO,
+                            url=f"/evaluace/{sp.student_practice_id}",
+                        )
+
         self.stdout.write(self.style.SUCCESS(f"Auto-start: {started_count}, Auto-end: {ended_count}."))

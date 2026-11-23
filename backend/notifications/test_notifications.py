@@ -577,3 +577,28 @@ def test_create_notification_sends_email_only_after_commit(student_user, django_
     for callback in callbacks:
         callback()
     assert [m.to for m in mail.outbox] == [[student_user.email]]
+
+
+class TestNotifyGarantDocumentUploaded:
+    """A-L3-03: in-app notifikace garantovi po nahrání dokumentu (e-mail zůstává jeden)."""
+
+    def test_notify_garant_document_uploaded(self, garant_env):
+        from student_practices.models import DocumentStatus, DocumentType, UploadedDocument
+
+        sp = garant_env["sp"]
+        garant = garant_env["garant"]
+        document = UploadedDocument.objects.create(document_type=DocumentType.CONTENT, status=DocumentStatus.PENDING)
+        sp.content_document = document
+        sp.save(update_fields=["content_document"])
+
+        with mock.patch.object(EmailService, "notify_professors_document_upload") as mocked:
+            NotificationService.notify_garant_document_uploaded(document)
+            mocked.assert_not_called()
+
+        notif = Notification.objects.get(verb="DOCUMENT_UPLOADED")
+        assert notif.recipient == garant
+        assert notif.target == document
+        assert notif.url == f"/karta-praxe/{sp.student_practice_id}"
+        assert "Náplň stáže" in notif.message  # P3-4: české názvy typu dokumentu
+        assert sp.user.full_name in notif.message
+        assert len(mail.outbox) == 0  # e-mail řeší EmailService.notify_professors_document_upload

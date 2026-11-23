@@ -871,7 +871,7 @@ class Bl03RepairLoopTests(BL03FixtureMixin, TestCase):
         self.assertEqual(self._upload(doc).status_code, 201)
         before = self.sp_snapshot(sp)
 
-        denied = self.transition(self.garant, sp, StudentPracticeWorkflowState.REJECTED, reason="ne admin")
+        denied = self.transition(self.garant, sp, StudentPracticeWorkflowState.REJECTED, reason="garant není admin")
         self.assertEqual(denied.status_code, 403)
         self.assertEqual(self.sp_snapshot(sp), before)
 
