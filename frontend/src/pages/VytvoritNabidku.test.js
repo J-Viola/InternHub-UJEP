@@ -142,6 +142,31 @@ describe('VytvoritNabidku', () => {
         });
     });
 
+    test('po úspěšném vytvoření zobrazí potvrzovací toast (A-L1-06/H-02)', async () => {
+        mockCreateNabidka.mockResolvedValue({ id: 100 });
+
+        render(
+            <MemoryRouter>
+                <VytvoritNabidku />
+            </MemoryRouter>
+        );
+
+        await waitFor(() => {
+            expect(screen.getByTestId('nabidka-form')).toBeInTheDocument();
+        });
+
+        fireEvent.click(screen.getByText('Set All Data'));
+        await waitFor(() => {
+            expect(mockCalculateEndDate).toHaveBeenCalled();
+        });
+
+        fireEvent.click(screen.getByText('Create'));
+
+        await waitFor(() => {
+            expect(mockAddMessage).toHaveBeenCalledWith("Nabídka byla úspěšně vytvořena", "S");
+        });
+    });
+
     test('double submit makes one create request', async () => {
         let finish;
         mockCreateNabidka.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));

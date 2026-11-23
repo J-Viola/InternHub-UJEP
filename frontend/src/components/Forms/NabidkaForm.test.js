@@ -59,16 +59,19 @@ describe('NabidkaForm Component', () => {
         />
     );
 
+    expect(screen.getByText('Nový inzerát')).toBeInTheDocument();
+    expect(screen.getByLabelText("Termín od")).toBeInTheDocument();
+    expect(screen.getByLabelText("Termín do")).toBeInTheDocument();
     expect(screen.getByTestId('datepicker-start_date')).toBeInTheDocument();
     expect(screen.getByRole('combobox', { name: "Úvazek" })).toBeInTheDocument();
     expect(screen.getByTestId('datepicker-end_date')).toBeInTheDocument();
-    expect(screen.getByRole('combobox', { name: "Správce inzerátu" })).toBeInTheDocument();
+    expect(screen.getByRole('combobox', { name: "Kontaktní osoba" })).toBeInTheDocument();
     expect(screen.getByRole('combobox', { name: "Přiřazený předmět" })).toBeInTheDocument();
-    expect(screen.getByRole('combobox', { name: "Počet volných míst" })).toBeInTheDocument();
-    expect(screen.getByLabelText("Název")).toBeInTheDocument();
+    expect(screen.getByRole('combobox', { name: "Počet míst" })).toBeInTheDocument();
+    expect(screen.getByLabelText("Název pozice")).toBeInTheDocument();
     expect(screen.getByLabelText("Popis stáže")).toBeInTheDocument();
-    expect(screen.getByLabelText("Náplň práce")).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Vytvořit/i })).toBeInTheDocument();
+    expect(screen.getByLabelText("Popis náplně")).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Publikovat inzerát/i })).toBeInTheDocument();
   });
 
   test('displays form data correctly', () => {
@@ -82,10 +85,10 @@ describe('NabidkaForm Component', () => {
         />
     );
 
-    expect(screen.getByLabelText("Název")).toHaveValue('Test Offer');
+    expect(screen.getByLabelText("Název pozice")).toHaveValue('Test Offer');
     expect(screen.getByLabelText("Popis stáže")).toHaveValue('Test Description');
-    expect(screen.getByLabelText("Náplň práce")).toHaveValue('Test Responsibilities');
-    expect(screen.getByLabelText("Správce inzerátu")).toHaveValue('1'); // value of the selected option
+    expect(screen.getByLabelText("Popis náplně")).toHaveValue('Test Responsibilities');
+    expect(screen.getByLabelText("Kontaktní osoba")).toHaveValue('1'); // value of the selected option
   });
 
   test('calls handleChange on input change', () => {
@@ -99,7 +102,7 @@ describe('NabidkaForm Component', () => {
         />
     );
 
-    const titleInput = screen.getByLabelText("Název");
+    const titleInput = screen.getByLabelText("Název pozice");
     fireEvent.change(titleInput, { target: { value: 'New Title' } });
     expect(mockHandleChange).toHaveBeenCalledWith({ title: 'New Title' });
 
@@ -119,9 +122,26 @@ describe('NabidkaForm Component', () => {
         />
     );
 
-    const submitButton = screen.getByRole('button', { name: /Vytvořit/i });
+    const submitButton = screen.getByRole('button', { name: /Publikovat inzerát/i });
     fireEvent.click(submitButton);
     expect(mockHandleSubmit).toHaveBeenCalledTimes(1);
+  });
+
+  test('v režimu editace zůstává tlačítko „Uložit změny" a nadpis Údaje nabídky', () => {
+    render(
+        <NabidkaForm
+          organizationUsers={mockOrganizationUsers}
+          subjects={mockSubjects}
+          formData={mockFormData}
+          handleChange={mockHandleChange}
+          handleSubmit={mockHandleSubmit}
+          isEdit={true}
+        />
+    );
+
+    expect(screen.getByText('Údaje nabídky')).toBeInTheDocument();
+    expect(screen.queryByText('Nový inzerát')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Uložit změny/i })).toBeInTheDocument();
   });
 
   test('displays errors for specific fields', () => {
@@ -141,7 +161,7 @@ describe('NabidkaForm Component', () => {
     );
 
     expect(screen.getByText('Název je povinný.')).toBeInTheDocument();
-    expect(screen.getByLabelText("Název")).toHaveClass('border-red-500'); // Assuming TextField applies this class
+    expect(screen.getByLabelText("Název pozice")).toHaveClass('border-red-500'); // Assuming TextField applies this class
 
     expect(screen.getByText('Popis je povinný.')).toBeInTheDocument();
     expect(screen.getByLabelText("Popis stáže")).toHaveClass('border-red-500'); // Assuming TextBox applies this class
@@ -161,7 +181,7 @@ describe('NabidkaForm Component', () => {
       fireEvent.change(input, { target: { value } });
     }
     expect(input).toHaveValue('React, Jest');
-    fireEvent.click(screen.getByRole('button', { name: /Vytvořit/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Publikovat inzerát/i }));
     expect(mockHandleSubmit).toHaveBeenCalledWith(expect.objectContaining({
       skills: { technologies: ['React', 'Jest'], tools: [], methodologies: [] },
     }));

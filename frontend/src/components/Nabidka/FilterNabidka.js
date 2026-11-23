@@ -28,9 +28,9 @@ export default function FilterNabidka({
 
     const durationOptions = [
         { value: "", label: "Všechny" },
-        { value: "1", label: "1 semestr" },
-        { value: "3", label: "3 měsíce" },
-        { value: "6", label: "6 měsíců" },
+        { value: "1", label: "do 1 měsíce" },
+        { value: "3", label: "do 3 měsíců" },
+        { value: "6", label: "do 6 měsíců" },
     ];
 
     // BL-05 / RF-02a — typ úvazku (závazný číselník, guarantor-values.md §1).
@@ -83,7 +83,7 @@ export default function FilterNabidka({
 
                 <DropDown
                     id="subject"
-                    label={"Předmět:"}
+                    label={"Obor / předmět:"}
                     value={filterValue?.subject}
                     placeholder={"Všechny"}
                     variant="facultyGreen"
@@ -121,7 +121,7 @@ export default function FilterNabidka({
 
                 {/* FILTR LOKALITY */}
                 <Container property="w-full mt-6">
-                    <label className="block text-sm font-medium text-gray-700 mb-1">
+                    <label htmlFor="city" className="block text-sm font-medium text-gray-700 mb-1">
                         {"Lokalita"}:
                     </label>
                     <select
@@ -148,7 +148,7 @@ export default function FilterNabidka({
 
                 {/* FILTR DÉLKY */}
                 <Container property="w-full mt-6">
-                    <label className="block text-sm font-medium text-gray-700 mb-1">
+                    <label htmlFor="duration" className="block text-sm font-medium text-gray-700 mb-1">
                         {"Délka"}:
                     </label>
                     <select

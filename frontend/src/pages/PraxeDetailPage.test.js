@@ -468,7 +468,7 @@ describe('PraxeDetailPage — BL-04 role visibility / workflow akce', () => {
 
         renderPage();
 
-        fireEvent.click(await screen.findByText("Podat přihlášku"));
+        fireEvent.click(await screen.findByText("Přihlásit se"));
         fireEvent.click(screen.getByTestId('popup-submit'));
 
         await waitFor(() => {

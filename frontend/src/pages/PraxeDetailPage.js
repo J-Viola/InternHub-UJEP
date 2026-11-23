@@ -724,7 +724,7 @@ export default function PraxeDetailPage() {
                   property="col-start-1 justify-self-end w-full"
                   onClick={handlePopUp}
                 >
-                  {"Podat přihlášku"}
+                  {"Přihlásit se"}
                 </Button>
               )}
 

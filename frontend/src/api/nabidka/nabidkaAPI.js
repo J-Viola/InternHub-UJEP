@@ -80,10 +80,6 @@ export const useNabidkaAPI = () => {
             });
 
             if (response && response.data) {
-                sessionStorage.setItem("pendingMessage", JSON.stringify({
-                    text: "Nabídka byla úspěšně vytvořena",
-                    type: "S"
-                }));
                 return response.data;
             }
             return null;
@@ -174,6 +170,25 @@ export const useNabidkaAPI = () => {
         }
     }, [api]);
 
+    // C-01/A-L1-02: zamítnutí inzerátu jde přes state machine (povinný důvod),
+    // starý approve endpoint s approval_status=2 backend odmítá (400).
+    // PracticeWorkflowState.CONTENT_REJECTED = 2 (backend/practices/models.py).
+    const transitionPractice = useCallback(async (id, targetState, reason) => {
+        try {
+            const response = await api.post(`/practices/${id}/transition/`, {
+                target_state: targetState,
+                reason,
+            });
+            if (response && response.data) {
+                return response.data;
+            }
+            return null;
+        } catch (error) {
+            console.error('Chyba při přechodu stavu nabídky:', error);
+            throw error;
+        }
+    }, [api]);
+
     // BL-07/PBUG-BL07-07: stornování aktivní nabídky — reálná UI akce.
     // Backend: POST /api/practices/{id}/cancel/ (CanCancelPractice: admin /
     // vedoucí katedry / garant); důvod je povinný.
@@ -219,10 +234,6 @@ export const useNabidkaAPI = () => {
             });
 
             if (response && response.data) {
-                sessionStorage.setItem("pendingMessage", JSON.stringify({
-                    text: "Nabídka byla úspěšně aktualizována",
-                    type: "S"
-                }));
                 return response.data;
             }
             return null;
@@ -281,6 +292,7 @@ export const useNabidkaAPI = () => {
         getOrganizationPractices,
         getNabidkyByUserDepartment,
         changeStatus,
+        transitionPractice,
         cancelPractice,
         calculateEndDate,
         updateNabidka,
@@ -289,6 +301,6 @@ export const useNabidkaAPI = () => {
         createExternalPractice
     }), [getNabidky, getNabidkaById, getEmployerNabidkaById, createNabidka, applyNabidka,
         getPracticeUserRelations, getOrganizationPractices, getNabidkyByUserDepartment,
-        changeStatus, cancelPractice, calculateEndDate, updateNabidka,
+        changeStatus, transitionPractice, cancelPractice, calculateEndDate, updateNabidka,
         getAdminPractices, toggleFavorite, createExternalPractice]);
 };

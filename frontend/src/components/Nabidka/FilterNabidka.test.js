@@ -74,3 +74,50 @@ describe('FilterNabidka — BL-05 / RF-02a filtr typu úvazku', () => {
         expect(select.value).toBe('uvazek_0_5');
     });
 });
+
+describe('FilterNabidka — B-01 popisek oboru a A-L1-04 popisky Délky', () => {
+    const handleFilterChange = jest.fn();
+    const onSearchClear = jest.fn();
+
+    const renderFilter = (filterValue = {}) =>
+        render(
+            <FilterNabidka
+                filterValue={filterValue}
+                handleFilterChange={handleFilterChange}
+                onSearchClear={onSearchClear}
+                onSearchSubmit={jest.fn()}
+                onClearAll={jest.fn()}
+                hasActiveFilters={Object.keys(filterValue).length > 0}
+                locations={['Praha']}
+                subjects={[{ value: '5', label: 'AT praxe' }]}
+            />
+        );
+
+    afterEach(() => {
+        jest.clearAllMocks();
+    });
+
+    test('filtr předmětu se jmenuje „Obor / předmět" (B-01)', () => {
+        renderFilter();
+
+        expect(screen.getByLabelText(/Obor \/ předmět/)).toHaveAttribute('id', 'subject');
+        expect(screen.queryByText('Předmět:')).not.toBeInTheDocument();
+    });
+
+    test('Délka nabízí měsíční intervaly (A-L1-04)', () => {
+        renderFilter();
+
+        const select = screen.getByLabelText(/Délka/);
+        const optionLabels = Array.from(select.options).map((opt) => opt.label);
+        expect(optionLabels).toEqual(['Všechny', 'do 1 měsíce', 'do 3 měsíců', 'do 6 měsíců']);
+    });
+
+    test('volba Délky posílá min_duration=1 a max_duration podle měsíců (A-L1-04)', () => {
+        renderFilter();
+
+        fireEvent.change(screen.getByLabelText(/Délka/), { target: { value: '3' } });
+
+        expect(handleFilterChange).toHaveBeenCalledWith(null, 'min_duration', '1', true);
+        expect(handleFilterChange).toHaveBeenCalledWith(null, 'max_duration', '3', true);
+    });
+});

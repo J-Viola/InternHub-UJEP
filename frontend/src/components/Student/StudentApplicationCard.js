@@ -29,7 +29,7 @@ export default function StudentApplicationCard({ entity }) {
         >
             <Container property="grid grid-cols-[1.5fr,1.5fr,auto] gap-4 items-center w-full">
                 {/* Column 1: Title */}
-                <Container property="min-w-0">
+                <Container property="min-w-0" title={entity.practice_title}>
                     <Headings sizeTag="h5-bold" property="truncate text-black">
                         {entity.practice_title}
                     </Headings>

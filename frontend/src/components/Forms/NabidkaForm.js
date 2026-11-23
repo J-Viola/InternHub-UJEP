@@ -70,14 +70,14 @@ export default function NabidkaForm({organizationUsers, subjects, formData, hand
             <>
                 <Container>
                     <Headings sizeTag={"h4"} property={"mb-4 font-bold"}>
-                        {"Údaje nabídky"}
+                        {isEdit ? "Údaje nabídky" : "Nový inzerát"}
                     </Headings>
                 </Container>
                 <Container property={`grid gap-2 grid-cols-2 ${isEdit ? "mt-4" : "mt-4" }`}>
                     <CustomDatePicker
                         id={"start_date"}
                         value={formData?.start_date}
-                        label={"Čas období od"}
+                        label={"Termín od"}
                         required={true}
                         onChange={handleChange}
                         error={errors.start_date}
@@ -106,7 +106,7 @@ export default function NabidkaForm({organizationUsers, subjects, formData, hand
                         id={"end_date"}
                         locked={true}
                         value={formData?.end_date}
-                        label={"Čas období do"}
+                        label={"Termín do"}
                         required={true}
                         onChange={handleChange}
                         error={errors.end_date}
@@ -116,7 +116,7 @@ export default function NabidkaForm({organizationUsers, subjects, formData, hand
                         id={"contact_user"}
                         value={formData?.contact_user}
                         required={true}
-                        label={"Správce inzerátu"}
+                        label={"Kontaktní osoba"}
                         icon={"user"}
                         options={organizationUsers}
                         onChange={handleChange}
@@ -138,7 +138,7 @@ export default function NabidkaForm({organizationUsers, subjects, formData, hand
                         id={"available_positions"}
                         value={formData?.available_positions}
                         required={true}
-                        label={"Počet volných míst"}
+                        label={"Počet míst"}
                         icon={"users"}
                         options={availablePositions}
                         onChange={handleChange}
@@ -195,8 +195,8 @@ export default function NabidkaForm({organizationUsers, subjects, formData, hand
                         id={"title"}
                         value={formData?.title}
                         required={true}
-                        label={"Název"}
-                        placeholder={"Název stáže"}
+                        label={"Název pozice"}
+                        placeholder={"Název pozice"}
                         onChange={handleChange}
                         error={errors.title}
                     />
@@ -215,7 +215,7 @@ export default function NabidkaForm({organizationUsers, subjects, formData, hand
                         id={"responsibilities"}
                         value={formData?.responsibilities}
                         required={true}
-                        label={"Náplň práce"}
+                        label={"Popis náplně"}
                         placeholder={"Popište náplň práce"}
                         onChange={handleChange}
                         error={errors.responsibilities}
@@ -246,7 +246,7 @@ export default function NabidkaForm({organizationUsers, subjects, formData, hand
                         disabled={submitting}
                         onClick={submitWithSkills}
                     >
-                        {isEdit ? "Uložit změny" : "Vytvořit"}
+                        {isEdit ? "Uložit změny" : "Publikovat inzerát"}
                     </Button>
                 </Container>
             </>

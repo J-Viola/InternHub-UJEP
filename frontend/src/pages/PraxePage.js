@@ -243,7 +243,10 @@ export default function PraxePage() {
                                             </Container>
                                         </Container>
                                         <Container property={"flex items-center gap-4 ml-4"}>
-                                            {entity.approval_status !== 0 ? (
+                                            {/* P3-5: pro reálné stavy (0/1/2/3/4) je !canEditOffer
+                                                ekvivalentní approval_status !== 0; navíc správně
+                                                pokrývá zamítnutý obsah (workflow 2, approval 2). */}
+                                            {!canEditOffer(entity) ? (
                                                 <>
                                                     <Button
                                                         noVariant={true}
@@ -256,7 +259,7 @@ export default function PraxePage() {
                                                     <Button
                                                         noVariant={true}
                                                         onClick={() => handleEdit(entity)}
-                                                        title={"Upravit stáž"}
+                                                        title={"Upravit inzerát"}
                                                         icon={"edit"}
                                                         iconColor={"gray"}
                                                         iconSize={"24"}
@@ -278,7 +281,7 @@ export default function PraxePage() {
                                                     <Button
                                                         noVariant={true}
                                                         onClick={() => handleEdit(entity)}
-                                                        title={"Upravit stáž"}
+                                                        title={"Upravit inzerát"}
                                                         icon={"edit"}
                                                         iconColor={"gray"}
                                                         iconSize={"24"}

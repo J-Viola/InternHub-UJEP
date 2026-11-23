@@ -128,6 +128,7 @@ export default function UpravitNabidku() {
         try {
             const res = await nabidkaAPI.updateNabidka(id, buildPayload(), false);
             if (res) {
+                addMessage("Nabídka byla úspěšně aktualizována", "S");
                 navigate(-1);
             }
         } catch (error) {

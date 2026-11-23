@@ -95,7 +95,7 @@ export default function VytvoritNabidku() {
         try {
             const res = await nabidkaAPI.createNabidka(buildPayload());
             if (res) {
-                // addMessage("Nabídka byla úspěšně vytvořena", "S"); // Již se přidává v nabidkaAPI
+                addMessage("Nabídka byla úspěšně vytvořena", "S");
                 navigate(-1);
             }
         } catch (error) {

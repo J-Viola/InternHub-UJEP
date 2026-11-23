@@ -102,4 +102,14 @@ describe('StudentApplicationCard', () => {
         expect(screen.queryByText("Neznámý")).not.toBeInTheDocument();
         expect(screen.queryByText(/state_badge\./)).not.toBeInTheDocument();
     });
+
+    test('zkrácený název praxe má tooltip s plným názvem (A-L5-07)', () => {
+        render(
+            <MemoryRouter>
+                <StudentApplicationCard entity={mockEntity} />
+            </MemoryRouter>
+        );
+
+        expect(screen.getByTitle('Vývojář Reactu')).toHaveAttribute('title', 'Vývojář Reactu');
+    });
 });

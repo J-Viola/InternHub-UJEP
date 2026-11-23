@@ -122,7 +122,7 @@ export default function NabidkaEntity({ entity }) {
                         {/* MÍSTO */}
                         <Container property="bg-[#93c5fd] text-white px-5 py-1.5 rounded-full font-medium text-sm shadow-sm whitespace-nowrap flex items-center gap-2">
                             <Icon name="location-dot" size={14} color="text-white" />
-                            {"Místo konání"}: {entity.employer?.address || "Není uvedeno"}
+                            {"Místo konání"}: {entity.city || entity.employer?.address || "Není uvedeno"}
                         </Container>
 
                         {/* SKILLS */}

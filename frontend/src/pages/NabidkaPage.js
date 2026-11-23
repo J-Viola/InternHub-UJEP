@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback } from "react";
+import React, { useEffect, useState, useCallback, useRef } from "react";
 import Container from "@core/Container/Container";
 import Headings from "@core/Text/Headings";
 import Paragraph from "@components/core/Text/Paragraph";
@@ -7,7 +7,6 @@ import FilterNabidka from "@components/Nabidka/FilterNabidka";
 import { makeQuery, useCurrentUrl, useSetParams, useFullUrl, useStripParams } from "@hooks/SearchParams";
 import { useNabidkaAPI } from "@api/nabidka/nabidkaAPI";
 import { useCodeListAPI } from "@api/code_list/code_listAPI";
-import { useMessage } from "@hooks/MessageContext";
 import Pagination from "@components/core/Pagination";
 import useDebounce from "@hooks/useDebounce";
 import { useUser } from "@hooks/UserProvider";
@@ -21,7 +20,12 @@ export default function NabidkaPage() {
     const setParams = useSetParams();
     const fullUrl = useFullUrl();
     const stripUrlParams = useStripParams();
-    const [filterValue, setFilterValue] = useState({});
+    // A-L1-03: filtry z URL načteme už při prvním renderu, aby je měl
+    // k dispozici i debounce efekt a nevznikl fetch bez filtrů.
+    const [filterValue, setFilterValue] = useState(() => {
+        const urlParams = stripUrlParams(fullUrl);
+        return (urlParams && Object.keys(urlParams).length > 0) ? urlParams : {};
+    });
     const [data, setData] = useState([]);
     const [count, setCount] = useState(0);
     const [currentPage, setCurrentPage] = useState(1);
@@ -33,25 +37,31 @@ export default function NabidkaPage() {
 
     const nabidkaAPI = useNabidkaAPI();
     const codelist = useCodeListAPI();
-    const { addMessage } = useMessage();
     const { user } = useUser();
 
     const totalPages = Math.ceil(count / PAGE_SIZE);
 
-    // Debounce the title text so we auto-search 400 ms after the user stops typing
-    const debouncedTitle = useDebounce(filterValue.title, 400);
+    // A-L1-05/R-05: každá změna filtru (i titulku) spustí načtení po debounce.
+    const debouncedFilters = useDebounce(filterValue, 400);
+    const skipFirstDebounceRun = useRef(true);
+    // P2-1: ochrana proti závodu odpovědí — vyhrává poslední vyžádaný fetch.
+    const requestIdRef = useRef(0);
 
     const fetchData = useCallback(async (filters = filterValue, page = currentPage) => {
+        const requestId = requestIdRef.current + 1;
+        requestIdRef.current = requestId;
         setLoading(true);
         setError(null);
         try {
             const result = await nabidkaAPI.getNabidky({ ...filters, page, page_size: PAGE_SIZE });
+            if (requestId !== requestIdRef.current) return; // starší odpověď se zahazuje
             setData(result.results);
             setCount(result.count);
         } catch {
+            if (requestId !== requestIdRef.current) return;
             setError("Něco se pokazilo");
         } finally {
-            setLoading(false);
+            if (requestId === requestIdRef.current) setLoading(false);
         }
     }, []);
 
@@ -69,19 +79,9 @@ export default function NabidkaPage() {
     };
 
     useEffect(() => {
-        const urlParams = stripUrlParams(fullUrl);
-        const initialFilters = (urlParams && Object.keys(urlParams).length > 0) ? urlParams : {};
-        setFilterValue(initialFilters);
-        setCurrentPage(1);
-        fetchData(initialFilters, 1);
+        // Mount: jediný fetch s filtry z URL (A-L1-03), teprve pak init voleb.
+        fetchData(filterValue, 1);
         initFilterOptions();
-
-        const pending = sessionStorage.getItem("pendingMessage");
-        if (pending) {
-            const { text, type } = JSON.parse(pending);
-            addMessage(text, type);
-            sessionStorage.removeItem("pendingMessage");
-        }
     }, []);
 
     const handleFilterChange = (e, id, value, directValue = false) => {
@@ -107,19 +107,24 @@ export default function NabidkaPage() {
     };
 
     const handleClearAll = () => {
+        // P2-1: fetch necháváme jen na debounce efektu (jediná cesta).
         setFilterValue({});
         setCurrentPage(1);
         setParams(currentUrl, "");
-        fetchData({}, 1);
     };
 
     const hasActiveFilters = Object.keys(filterValue).length > 0;
 
-    // Auto-fetch when title text changes (debounced)
+    // A-L1-05/R-05: změna kteréhokoli filtru načte výsledky bez „Hledat".
+    // První běh přeskočíme — mount už fetchnul s filtry z URL (A-L1-03).
     useEffect(() => {
+        if (skipFirstDebounceRun.current) {
+            skipFirstDebounceRun.current = false;
+            return;
+        }
         setCurrentPage(1);
         fetchData(filterValue, 1);
-    }, [debouncedTitle]);
+    }, [debouncedFilters]);
 
     const handleSearchSubmit = () => {
         const queryString = makeQuery(filterValue);
@@ -142,9 +147,9 @@ export default function NabidkaPage() {
         } else {
             newFilters.favorites = "true";
         }
+        // P2-1: fetch necháváme jen na debounce efektu (jediná cesta).
         setFilterValue(newFilters);
         setCurrentPage(1);
-        fetchData(newFilters, 1);
     };
 
     return (

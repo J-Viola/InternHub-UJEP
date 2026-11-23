@@ -72,7 +72,7 @@ describe("PraxePage - tlačítko Upravit (F-6)", () => {
       </MemoryRouter>,
     );
 
-    const editButton = await screen.findByLabelText("Upravit stáž");
+    const editButton = await screen.findByLabelText("Upravit inzerát");
     const isDisabled = editButton.disabled === true || editButton.getAttribute("aria-disabled") === "true";
     expect(isDisabled).toBe(!editable);
   });
@@ -89,7 +89,7 @@ describe("PraxePage - klik na Upravit (TC-11-03/04)", () => {
         <PraxePage />
       </MemoryRouter>,
     );
-    return screen.findByLabelText("Upravit stáž");
+    return screen.findByLabelText("Upravit inzerát");
   };
 
   test("zablokovaný inzerát: klik zobrazí upozornění a nenaviguje", async () => {
@@ -135,5 +135,37 @@ describe("PraxePage - karta přihlášky studenta (F-9)", () => {
 
     fireEvent.click(await screen.findByText("Bez SP"));
     await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith("/nabidka/28"));
+  });
+});
+
+describe("PraxePage - odkaz na detail čekajícího/zamítnutého inzerátu (WP-6/7)", () => {
+  const renderOffer = async (entity) => {
+    useUser.mockReturnValue({ user: orgUser() });
+    useNabidkaAPI.mockReturnValue({
+      getOrganizationPractices: jest.fn().mockResolvedValue({ results: [entity], count: 1 }),
+    });
+    render(
+      <MemoryRouter>
+        <PraxePage />
+      </MemoryRouter>,
+    );
+    await screen.findByLabelText("Upravit inzerát");
+  };
+
+  test.each([
+    ["čeká na schválení obsahu", 0, 0],
+    ["zamítnutý obsah", 2, 2],
+  ])("%s → odkaz na detail /nabidka/7", async (_label, workflowState, approvalStatus) => {
+    await renderOffer({ ...offer(7, workflowState), approval_status: approvalStatus });
+
+    fireEvent.click(screen.getByLabelText("Zobrazit detail"));
+
+    expect(mockNavigate).toHaveBeenCalledWith("/nabidka/7");
+  });
+
+  test("aktivní inzerát odkaz na detail v přehledu nemá", async () => {
+    await renderOffer({ ...offer(7, 3), approval_status: 1 });
+
+    expect(screen.queryByLabelText("Zobrazit detail")).not.toBeInTheDocument();
   });
 });

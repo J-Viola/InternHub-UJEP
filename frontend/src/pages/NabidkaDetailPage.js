@@ -26,12 +26,19 @@ import getApiErrorMessage from "@utils/apiErrorUtils";
 import { normalizeSkills } from "@utils/skills";
 
 import { SKILL_LABELS } from "@utils/skills";
+
+// PracticeWorkflowState.CONTENT_REJECTED (backend/practices/models.py)
+const CONTENT_REJECTED_STATE = 2;
+
 export default function NabidkaDetailPage() {
     const { id } = useParams();
     const [ popUp, setPopUp ] = useState(false);
     // BL-07/PBUG-BL07-07: stornování aktivní nabídky (oprávněné roly)
     const [ cancelPopUp, setCancelPopUp ] = useState(false);
     const [ cancelReason, setCancelReason ] = useState("");
+    // C-01/A-L1-02: zamítnutí obsahu inzerátu přes /transition/ s povinným důvodem
+    const [ rejectPopUp, setRejectPopUp ] = useState(false);
+    const [ rejectReason, setRejectReason ] = useState("");
     const [ entity, setEntity ] = useState(null);
     const nabidkaAPI = useNabidkaAPI();
     const studentPracticeAPI = useStudentPracticeAPI();
@@ -85,17 +92,17 @@ export default function NabidkaDetailPage() {
     const handleUpload = async (documentId) => {
         const input = document.createElement('input');
         input.type = 'file';
-        input.accept = '.doc,.docx';
+        input.accept = '.pdf,.doc,.docx,.xlsx';
         input.onchange = async (e) => {
             const file = e.target.files[0];
             if (!file) return;
             const formData = buildFormData({ document: file });
             try {
                 await documentAPI.uploadDocument(documentId, formData);
-                addMessage("Uložit", "S");
+                addMessage("Dokument byl nahrán", "S");
                 fetchData();
             } catch (error) {
-                addMessage("Něco se pokazilo", "E");
+                addMessage(getApiErrorMessage(error, "Chyba při nahrávání dokumentu"), "E");
             }
         };
         input.click();
@@ -108,7 +115,7 @@ export default function NabidkaDetailPage() {
     const handleApprove = async () => {
         try {
             await nabidkaAPI.changeStatus(id, { "approval_status": 1 });
-            addMessage("Uložit", "S");
+            addMessage("Nabídka byla schválena", "S");
             setPopUp(false);
             fetchData();
         } catch (error) {
@@ -116,14 +123,22 @@ export default function NabidkaDetailPage() {
         }
     };
 
+    // C-01/A-L1-02: zamítnutí obsahu inzerátu jen přes state machine
+    // (POST /practices/{id}/transition/) s povinným důvodem. Starý
+    // changeStatus s approval_status=2 backend odmítá (400).
     const handleReject = async () => {
+        if (!rejectReason.trim()) {
+            addMessage("Důvod zamítnutí je povinný.", "E");
+            return;
+        }
         try {
-            await nabidkaAPI.changeStatus(id, { "approval_status": 2 });
-            addMessage("Uložit", "S");
-            setPopUp(false);
+            await nabidkaAPI.transitionPractice(id, CONTENT_REJECTED_STATE, rejectReason.trim());
+            addMessage("Nabídka byla zamítnuta", "S");
+            setRejectPopUp(false);
+            setRejectReason("");
             fetchData();
         } catch (error) {
-            addMessage("Něco se pokazilo", "E");
+            addMessage(getApiErrorMessage(error, "Nabídku se nepodařilo zamítnout."), "E");
         }
     };
 
@@ -189,7 +204,7 @@ export default function NabidkaDetailPage() {
                 </Container>
                 {(entity.contact_user_info.first_name || entity.contact_user_info.last_name) && (
                     <Paragraph property="mb-2">
-                        {"Správce inzerátu"}: {`${entity.contact_user_info.first_name || ''} ${entity.contact_user_info.last_name || ''}`.trim()}
+                        {"Kontaktní osoba"}: {`${entity.contact_user_info.first_name || ''} ${entity.contact_user_info.last_name || ''}`.trim()}
                     </Paragraph>
                 )}
                 {entity.contact_user_info.email && (
@@ -258,8 +273,6 @@ export default function NabidkaDetailPage() {
                             <CapacityBadge
                                 approvedApplications={entity?.approved_applications}
                                 availablePositions={entity?.available_positions}
-                                prefix="Obsazenost: "
-                                suffix=""
                             />
                             {Object.entries(skills).flatMap(([category, values]) => values.map((skill, index) => (
                                 <Container key={`${category}-${index}`} property="bg-[#93c5fd] text-white px-5 py-1.5 rounded-full font-medium text-sm shadow-sm whitespace-nowrap">
@@ -294,8 +307,8 @@ export default function NabidkaDetailPage() {
 
                 <Container property={"flex flex-row  justify-end gap-8 mt-4"}>
                     {/* TLAČÍTKO PRO PODÁNÍ PŘIHLÁŠKY */}
-                    {user && user.isStudent() && (!entity?.student_practice_status) && (
-                        <Button property="col-start-1 justify-self-end w-full" onClick={handlePopUp}>{"Podat přihlášku"}</Button>
+                    {user && user.isStudent() && (!entity?.student_practice_status) && entity?.approval_status === 1 && (
+                        <Button property="col-start-1 justify-self-end w-full" onClick={handlePopUp}>{"Přihlásit se"}</Button>
                     )}
 
                     {user && user.isStudent() && entity?.student_practice_status &&
@@ -416,10 +429,37 @@ export default function NabidkaDetailPage() {
                     title={"Spravovat"}
                     text={`Chcete změnit stav nabídky: ${entity?.title}?`}
                     onSubmit={handleApprove}
-                    onReject={handleReject}
+                    onReject={() => { setPopUp(false); setRejectReason(""); setRejectPopUp(true); }}
                     onSubmitText={"Schválit"}
                     onRejectText={"Zamítnout"}
                 />
+            )}
+
+            {/* C-01/A-L1-02: zamítnutí obsahu s povinným důvodem */}
+            {rejectPopUp && (
+                <PopUpCon
+                    onClose={() => { setRejectPopUp(false); setRejectReason(""); }}
+                    title={"Zamítnout nabídku"}
+                    text={"Zamítnutím se inzerát vrací organizaci k přepracování."}
+                    onSubmit={handleReject}
+                    onSubmitText={"Zamítnout"}
+                    onReject={() => { setRejectPopUp(false); setRejectReason(""); }}
+                    onRejectText={"Zrušit"}
+                >
+                    <Container property={"mb-4"}>
+                        <label htmlFor="reject-reason" className="block text-sm font-medium text-gray-700 mb-1">
+                            {"Důvod zamítnutí"}
+                        </label>
+                        <textarea
+                            id="reject-reason"
+                            value={rejectReason}
+                            onChange={(e) => setRejectReason(e.target.value)}
+                            rows={3}
+                            className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                            placeholder={"Napište důvod zamítnutí inzerátu…"}
+                        />
+                    </Container>
+                </PopUpCon>
             )}
 
             {/* BL-07/PBUG-BL07-07: popup storna nabídky s povinným důvodem */}
