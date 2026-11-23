@@ -7,9 +7,10 @@ from notifications.models import NotificationType
 from notifications.services import NotificationService
 
 from practices.models import ApplicationClosureReason, Practice, PracticeWorkflowState
-from student_practices.models import StudentPractice, StudentPracticeWorkflowState
+from student_practices.models import StudentPractice
 from users.action_log import ActionLogService
 from users.constants import ActionLogType
+from users.models import ApprovalStatus
 
 
 class Command(BaseCommand):
@@ -58,15 +59,14 @@ class Command(BaseCommand):
                             notification_type=NotificationType.INFO,
                         )
 
-        # C20-A: auto-close dle kapacity = NEschrálené rozšíření — CHRÁNĚN
-        # přes settings.AUTO_CLOSE_AT_CAPACITY (default False = vypnuto).
-        # Uzavření dle kapacity je manuální (transition_practice_state /
-        # close_practice_for_applications); termínový (TIME) auto-close výše
-        # je samostatný mechanismus a zůstává beze změny.
+        # R-02 / BDD UC14 AC-LI-04: nabídka se uzavírá i naplněním kapacity.
+        # Obsazenost = approval_status=APPROVED jako katalogové approved_count,
+        # navíc bez stornovaných (is_cancelled=False).
+        # Uzavření nechává is_active=True (jako ruční uzavření po WP-1).
         from django.conf import settings as django_settings
 
-        if not getattr(django_settings, "AUTO_CLOSE_AT_CAPACITY", False):
-            self.stdout.write("Auto-close dle kapacity přeskočen (C20-A: manuální uzavření; AUTO_CLOSE_AT_CAPACITY=False).")
+        if not getattr(django_settings, "AUTO_CLOSE_AT_CAPACITY", True):
+            self.stdout.write("Auto-close dle kapacity přeskočen (AUTO_CLOSE_AT_CAPACITY=False).")
         else:
             for practice in Practice.objects.filter(
                 workflow_state=PracticeWorkflowState.OPEN_FOR_APPLICATIONS,
@@ -75,12 +75,7 @@ class Command(BaseCommand):
                 approved_count = StudentPractice.objects.filter(
                     practice=practice,
                     is_cancelled=False,
-                    workflow_state__in=[
-                        StudentPracticeWorkflowState.CONTRACTED,
-                        StudentPracticeWorkflowState.STARTED,
-                        StudentPracticeWorkflowState.ENDED,
-                        StudentPracticeWorkflowState.COMPLETED,
-                    ],
+                    approval_status=ApprovalStatus.APPROVED,
                 ).count()
                 if practice.available_positions is not None and approved_count >= practice.available_positions:
                     with transaction.atomic():

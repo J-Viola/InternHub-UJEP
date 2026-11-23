@@ -9,7 +9,7 @@ Pokryté položky zadání:
    nové žádosti do vzetí na vědomí garantem, nevratnost.
 5. Opravná smyčka (C19-B/T2c) — DOCUMENTS_RESUBMITTED review-pending, review
    rozhoduje, terminální zamítnutí jen admin + důvod, BE-015 deny na nových hranách.
-6. Auto-close jen manuálně (C20-A) — kapacitní auto-close guardován, TIME cutoff odděleně.
+6. Auto-close — kapacitní (R-02, počítá schválené přihlášky) i termínový (TIME) cutoff.
 7. Confirm-contract T2b — zdrojové stavy + idempotence stejné osy bez duplicitní notifikace.
 
 Vše syntetické; běh izolovanými test settings (audit verification wrapper).
@@ -1235,16 +1235,31 @@ class Bl03NullStateInitTests(BL03FixtureMixin, TestCase):
 
 
 # ===================================================================
-# 6) C20-A — auto-close jen manuálně (kapacita chráněna; TIME odděleně)
+# 6) R-02 — kapacitní auto-close (schválené přihlášky) + TIME odděleně
 # ===================================================================
 
 
 class Bl03AutoCloseTests(BL03FixtureMixin, TestCase):
-    def test_capacity_auto_close_does_not_fire(self):
-        """C20-A: kapacitní auto-close NESMÍ trknout potichu (guard = settings
-        AUTO_CLOSE_AT_CAPACITY=False → vypnuto)."""
+    def test_capacity_auto_close_fires_on_approved_application(self):
+        """R-02: plná kapacita se schválenou (nezasmluvněnou) přihláškou → CAPACITY."""
         practice = self.make_practice(title="BL03 autoclose-cap", available_positions=1, start_days=30)
-        self.make_sp(self.other_student, practice=practice, state=StudentPracticeWorkflowState.CONTRACTED)
+        sp = self.make_sp(self.other_student, practice=practice, state=StudentPracticeWorkflowState.APPLIED)
+        sp.approval_status = ApprovalStatus.APPROVED
+        sp.save(update_fields=["approval_status"])
+
+        call_command("auto_close_practices", stdout=StringIO())
+
+        practice.refresh_from_db()
+        self.assertEqual(practice.workflow_state, PracticeWorkflowState.CLOSED_FOR_APPLICATIONS)
+        self.assertEqual(practice.closed_reason, ApplicationClosureReason.CAPACITY)
+        self.assertTrue(practice.is_active)
+
+    def test_capacity_auto_close_keeps_free_offer_open(self):
+        """Nabídka s volnou kapacitou zůstává otevřená."""
+        practice = self.make_practice(title="BL03 autoclose-free", available_positions=2, start_days=30)
+        sp = self.make_sp(self.other_student, practice=practice, state=StudentPracticeWorkflowState.APPLIED)
+        sp.approval_status = ApprovalStatus.APPROVED
+        sp.save(update_fields=["approval_status"])
 
         call_command("auto_close_practices", stdout=StringIO())
 

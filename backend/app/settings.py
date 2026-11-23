@@ -272,10 +272,10 @@ FILE_UPLOAD_MAX_MEMORY_SIZE = 10 * 1024 * 1024
 # Prahové hodnoty procesů praxí (lhůty, urgence, limit uploadu) jsou v modelu api.SystemSettings (django-solo, A-26).
 SOLO_CACHE = "default"
 SOLO_CACHE_TIMEOUT = 300
-# C20-A: auto-close dle kapacity je NEschrálené rozšíření — uzavření je manuální.
-# Default False = kapacitní auto-close nikdy netrkne potichu; termínový
-# (TIME) auto-close je samostatný mechanismus a tímto se nemění.
-AUTO_CLOSE_AT_CAPACITY = False
+# BDD UC14 AC-LI-04: nabídka se uzavírá po datu zahájení NEBO naplněním kapacity.
+# Kapacitní auto-close je proto zapnutý (R-02; ruší dřívější rozhodnutí C20-A).
+# Obsazenost = approval_status=APPROVED jako katalogové approved_count, navíc bez stornovaných.
+AUTO_CLOSE_AT_CAPACITY = True
 
 ARES_API_URL = os.environ.get(
     "ARES_API_URL",

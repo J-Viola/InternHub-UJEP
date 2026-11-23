@@ -3,7 +3,7 @@
 from datetime import date, timedelta
 
 from django.core.management import call_command
-from django.test import TestCase
+from django.test import TestCase, override_settings
 
 from department.models import Department
 from practices.models import (
@@ -70,34 +70,77 @@ class AutoCloseTriggerTests(TestCase):
         self.assertEqual(practice.workflow_state, PracticeWorkflowState.OPEN_FOR_APPLICATIONS)
         self.assertIsNone(practice.closed_reason)
 
-    def test_capacity_auto_close_sets_capacity_reason(self):
-        """BL-06 oracle update (C20-A; expected regression #10 — round-3).
-
-        Korektní oracle: kapacitní auto-close NESMÍ sám uzavírat
-        (AUTO_CLOSE_AT_CAPACITY=False — uzavření kapacity je manuální,
-        C20-A); termínový (TIME) auto-close zůstává beze změny a uzavírá
-        praxi v den zahájení, i když je kapacita naplněná.
-        """
-        practice = self._practice(date.today() + timedelta(days=10), positions=1)
-        StudentPractice.objects.create(
-            user=self.student,
+    def _approved_application(self, practice, user=None, state=None, is_cancelled=False):
+        return StudentPractice.objects.create(
+            user=user or self.student,
             practice=practice,
             start_date=date.today(),
             end_date=date.today() + timedelta(days=30),
             approval_status=ApprovalStatus.APPROVED,
             progress_status=ProgressStatus.NOT_STARTED,
-            workflow_state=StudentPracticeWorkflowState.CONTRACTED,
+            workflow_state=state or StudentPracticeWorkflowState.APPLIED,
+            is_cancelled=is_cancelled,
         )
+
+    def test_capacity_auto_close_closes_full_offer_with_uncontracted_application(self):
+        """R-02 (BDD UC14 AC-LI-04): plná kapacita = schválená, nezasmluvněná přihláška.
+
+        Katalog počítá obsazenost jako ``approved_count`` (APPROVED,
+        is_cancelled=False); kapacitní auto-close musí počítat stejně, takže
+        se nabídka s kapacitou 1 a jednou schválenou (byť nezasmluvněnou)
+        přihláškou uzavře s důvodem CAPACITY a zůstane aktivní.
+        """
+        practice = self._practice(date.today() + timedelta(days=10), positions=1)
+        self._approved_application(practice)
         call_command("auto_close_practices")
         practice.refresh_from_db()
-        # C20-A: žádný automatický kapacitní auto-close — praxe zůstává otevřená
+        self.assertEqual(practice.workflow_state, PracticeWorkflowState.CLOSED_FOR_APPLICATIONS)
+        self.assertEqual(practice.closed_reason, ApplicationClosureReason.CAPACITY)
+        self.assertIsNotNone(practice.closed_for_applications_at)
+        self.assertTrue(practice.is_active)
+
+    def test_capacity_auto_close_keeps_offer_with_free_capacity_open(self):
+        """Nabídka s volnou kapacitou zůstává otevřená."""
+        practice = self._practice(date.today() + timedelta(days=10), positions=2)
+        self._approved_application(practice)
+        call_command("auto_close_practices")
+        practice.refresh_from_db()
         self.assertEqual(practice.workflow_state, PracticeWorkflowState.OPEN_FOR_APPLICATIONS)
         self.assertIsNone(practice.closed_reason)
         self.assertIsNone(practice.closed_for_applications_at)
 
-        # TIME cutoff funguje dál: v den zahájení se praxe uzavře s reason=TIME
-        practice.start_date = date.today()
-        practice.save(update_fields=["start_date"])
+    def test_capacity_auto_close_ignores_cancelled_application(self):
+        """Stornovaná přihláška se do obsazenosti nepočítá (is_cancelled=False)."""
+        practice = self._practice(date.today() + timedelta(days=10), positions=1)
+        self._approved_application(practice, is_cancelled=True)
+        call_command("auto_close_practices")
+        practice.refresh_from_db()
+        self.assertEqual(practice.workflow_state, PracticeWorkflowState.OPEN_FOR_APPLICATIONS)
+        self.assertIsNone(practice.closed_reason)
+
+    @override_settings(AUTO_CLOSE_AT_CAPACITY=False)
+    def test_capacity_auto_close_skipped_when_setting_disabled(self):
+        """Vypínač AUTO_CLOSE_AT_CAPACITY=False kapacitní větev přeskočí."""
+        practice = self._practice(date.today() + timedelta(days=10), positions=1)
+        self._approved_application(practice)
+        call_command("auto_close_practices")
+        practice.refresh_from_db()
+        self.assertEqual(practice.workflow_state, PracticeWorkflowState.OPEN_FOR_APPLICATIONS)
+        self.assertIsNone(practice.closed_reason)
+        self.assertIsNone(practice.closed_for_applications_at)
+
+    def test_time_reason_wins_over_capacity(self):
+        """TIME má přednost: plná nabídka po datu zahájení má closed_reason=TIME."""
+        practice = self._practice(date.today(), positions=1)
+        self._approved_application(practice)
+        call_command("auto_close_practices")
+        practice.refresh_from_db()
+        self.assertEqual(practice.workflow_state, PracticeWorkflowState.CLOSED_FOR_APPLICATIONS)
+        self.assertEqual(practice.closed_reason, ApplicationClosureReason.TIME)
+
+    def test_time_cutoff_still_closes_on_start_date(self):
+        """Termínový (TIME) auto-close zůstává samostatný mechanismus."""
+        practice = self._practice(date.today(), positions=5)
         call_command("auto_close_practices")
         practice.refresh_from_db()
         self.assertEqual(practice.workflow_state, PracticeWorkflowState.CLOSED_FOR_APPLICATIONS)
