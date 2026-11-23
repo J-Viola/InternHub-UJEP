@@ -1,11 +1,26 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { FiBell } from "react-icons/fi";
 import { useNotifications } from '@hooks/useNotifications';
+import { useMessage } from '@hooks/MessageContext';
+import { useExportAPI, getExportIdFromUrl } from '@api/export/exportAPI';
+import getApiErrorMessage from '@utils/apiErrorUtils';
 import Paragraph from '@core/Text/Paragraph';
 import { useNavigate } from 'react-router-dom';
 
+// Stejná mapa jako v NotificationsPage (WP-2 doplňuje verby na backendu).
+const NOTIFICATION_VERB_LABELS = {
+    DOCUMENT_UPLOADED: "Nahrán dokument",
+    EVALUATION_REQUESTED: "Výzva k hodnocení praxe",
+};
+
+const getVerbLabel = (verb) =>
+    NOTIFICATION_VERB_LABELS[verb] ||
+    (typeof verb === 'string' ? verb.replace(/_/g, ' ') : '');
+
 const NotificationBell = () => {
     const { notifications, unreadCount, markAsRead, markAllAsRead } = useNotifications();
+    const exportAPI = useExportAPI();
+    const { addMessage } = useMessage();
     const [isOpen, setIsOpen] = useState(false);
     const navigate = useNavigate();
     const dropdownRef = useRef(null);
@@ -27,6 +42,18 @@ const NotificationBell = () => {
         };
     }, [isOpen]);
 
+    const handleDownloadExport = async (exportId) => {
+        try {
+            await exportAPI.downloadExport(exportId);
+        } catch (error) {
+            console.error('Failed to download export:', error);
+            addMessage(
+                getApiErrorMessage(error, "Export se nepodařilo stáhnout"),
+                'E'
+            );
+        }
+    };
+
     const handleNotificationClick = (notification) => {
         if (!notification.is_read) {
             markAsRead(notification.id);
@@ -36,6 +63,14 @@ const NotificationBell = () => {
         // downloadu). Interní cesty → SPA navigate, externí URL → window.open.
         const targetUrl = notification.target_url || notification.url || '';
         if (targetUrl) {
+            // Export se stahuje přes API s Bearer tokenem; přímá URL by v prohlížeči
+            // skončila 401 a SPA navigate 404.
+            const exportId = getExportIdFromUrl(targetUrl);
+            if (exportId) {
+                handleDownloadExport(exportId);
+                setIsOpen(false);
+                return;
+            }
             if (/^https?:\/\//i.test(targetUrl)) {
                 window.open(targetUrl, '_blank', 'noopener,noreferrer');
             } else {
@@ -94,7 +129,7 @@ const NotificationBell = () => {
                                             notification.notification_type === 3 ? 'bg-red-100 text-red-700' :
                                             'bg-blue-100 text-blue-700'
                                         }`}>
-                                            {notification.verb.replace(/_/g, ' ')}
+                                            {getVerbLabel(notification.verb)}
                                         </span>
                                         <span className="text-[10px] text-gray-400">
                                             {new Date(notification.created_at).toLocaleDateString()}

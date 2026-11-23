@@ -1,5 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useNotificationAPI } from '@api/notification/notificationAPI';
+import { useExportAPI, getExportIdFromUrl } from '@api/export/exportAPI';
+import getApiErrorMessage from '@utils/apiErrorUtils';
 import Container from '@core/Container/Container';
 import Headings from '@core/Text/Headings';
 import Paragraph from '@core/Text/Paragraph';
@@ -8,10 +10,22 @@ import Button from '@core/Button/Button';
 import { useMessage } from '@hooks/MessageContext';
 import { useNavigate } from 'react-router-dom';
 
+// České popisky verbů; backend doplňuje nové verby (WP-2). Neznámý verb se
+// zobrazí jako dosud (podtržítka nahrazená mezerou).
+const NOTIFICATION_VERB_LABELS = {
+    DOCUMENT_UPLOADED: "Nahrán dokument",
+    EVALUATION_REQUESTED: "Výzva k hodnocení praxe",
+};
+
+const getVerbLabel = (verb) =>
+    NOTIFICATION_VERB_LABELS[verb] ||
+    (typeof verb === 'string' ? verb.replace(/_/g, ' ') : '');
+
 const NotificationsPage = () => {
     const [notifications, setNotifications] = useState([]);
     const [loading, setLoading] = useState(true);
     const notificationAPI = useNotificationAPI();
+    const exportAPI = useExportAPI();
     const { addMessage } = useMessage();
     const navigate = useNavigate();
 
@@ -48,10 +62,22 @@ const NotificationsPage = () => {
         try {
             await notificationAPI.markAllAsRead();
             setNotifications(prev => prev.map(n => ({ ...n, is_read: true })));
-            addMessage("Uložit", 'S');
+            addMessage("Všechna oznámení byla označena jako přečtená", 'S');
         } catch (error) {
             console.error('Failed to mark all notifications as read:', error);
             addMessage("Něco se pokazilo", 'E');
+        }
+    };
+
+    const handleDownloadExport = async (exportId) => {
+        try {
+            await exportAPI.downloadExport(exportId);
+        } catch (error) {
+            console.error('Failed to download export:', error);
+            addMessage(
+                getApiErrorMessage(error, "Export se nepodařilo stáhnout"),
+                'E'
+            );
         }
     };
 
@@ -62,6 +88,13 @@ const NotificationsPage = () => {
         // Navigace na target odkaz notifikace (např. EXPORT_READY).
         const targetUrl = notification.target_url || notification.url || '';
         if (targetUrl) {
+            // Export se stahuje přes API s Bearer tokenem; přímá URL by v prohlížeči
+            // skončila 401 a SPA navigate 404.
+            const exportId = getExportIdFromUrl(targetUrl);
+            if (exportId) {
+                handleDownloadExport(exportId);
+                return;
+            }
             if (/^https?:\/\//i.test(targetUrl)) {
                 window.open(targetUrl, '_blank', 'noopener,noreferrer');
             } else {
@@ -110,7 +143,7 @@ const NotificationsPage = () => {
                                     notification.notification_type === 3 ? 'bg-red-100 text-red-700' :
                                     'bg-blue-100 text-blue-700'
                                 }`}>
-                                    {notification.verb.replace(/_/g, ' ')}
+                                    {getVerbLabel(notification.verb)}
                                 </span>
                                 <span className="text-xs text-gray-500">
                                     {new Date(notification.created_at).toLocaleString()}
