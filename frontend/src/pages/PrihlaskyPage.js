@@ -15,6 +15,14 @@ import { useMessage } from "@hooks/MessageContext";
 import { getApiErrorMessage } from "@utils/apiErrorUtils";
 import EmptyState from "@core/Feedback/EmptyState";
 
+// H-01: hláška po schválení podle výsledného stavu z odpovědi API.
+const APPROVED_MESSAGES = {
+	AWAITING_CONTRACT: "Přihláška byla plně schválena",
+	CONTRACTED: "Přihláška byla plně schválena",
+	PRELIMINARY_APPROVED: "Přihláška byla schválena, čeká na schválení organizací",
+	CONTENT_APPROVED: "Obsah praxe byl schválen",
+};
+
 export default function PrihlaskyPage() {
 	const { addMessage } = useMessage();
  const [data, setData] = useState([])
@@ -27,48 +35,42 @@ export default function PrihlaskyPage() {
 	const [searchQuery, setSearchQuery] = useState("");
 	const [companySelectValue, setCompanySelectValue] = useState("");
 	const [rejectReason, setRejectReason] = useState("");
+	const [rejectError, setRejectError] = useState("");
 	const studentpracticeAPI = useStudentPracticeAPI();
 
 	const navigate = useNavigate();
 	const { user } = useUser();
 
-	const handleOpenPopup = (en) => {
-		setSelectedEntity(en);
-		setShowPopup(true);
-	}
-
 	const handleClosePopup = () => {
 		setShowPopup(false);
 		setSelectedEntity(null);
 		setRejectReason("");
+		setRejectError("");
 	}
 
 	const onProfile = (en) => {
 		navigate(`/profil/${en.user_id}`)
 	}
 
-	const handleSubmit = async () => {
+	// H-01: hláška podle výsledného stavu z odpovědi API.
+	// B-15: schválení jedním kliknutím přímo z řádku přihlášky.
+	const handleApprove = async (entity) => {
 		if (submittingRef.current) return;
 		submittingRef.current = true;
 		try {
 			// FE-002: žádný PATCH /status/ (neexistuje) — explicitní transition
 			// s cílem podle aktuální fáze přihlášky.
 			const res = await studentpracticeAPI.updateStudentPracticeStatus(
-				selectedEntity.student_practice_id,
+				entity.student_practice_id,
 				"approve",
-				{ workflowStatus: selectedEntity.workflow_status }
+				{ workflowStatus: entity.workflow_status }
 			);
 
-			// Show detailed message based on backend response
-			if (res && res.workflow_status && res.workflow_status !== "APPLIED") {
-				addMessage("Přihláška byla plně schválena", "S");
-			} else {
-				addMessage("Přihláška byla částečně schválena", "S");
-			}
+			addMessage(
+				APPROVED_MESSAGES[res?.workflow_status] || "Přihláška byla schválena",
+				"S"
+			);
 
-			setShowPopup(false);
-			setSelectedEntity(null);
-			setRejectReason("");
 			await fetchData();
 		} catch (error) {
 			console.error(error);
@@ -78,25 +80,47 @@ export default function PrihlaskyPage() {
 		}
 	}
 
+	// B-15/B-09: zamítnutí otevírá dialog s povinným odůvodněním.
+	const handleOpenReject = (entity) => {
+		setSelectedEntity(entity);
+		setRejectReason("");
+		setRejectError("");
+		setShowPopup(true);
+	}
+
 	const handleReject = async () => {
-		if (rejectReason.trim().length < 10) {
-			addMessage(rejectReason.trim() ? "Důvod zamítnutí musí mít alespoň 10 znaků" : "Důvod zamítnutí je povinný", "E");
+		if (submittingRef.current) return;
+		const reason = rejectReason.trim();
+		if (!reason) {
+			setRejectError("Důvod zamítnutí je povinný");
+			addMessage("Důvod zamítnutí je povinný", "E");
 			return;
 		}
+		if (reason.length < 10) {
+			setRejectError("Důvod zamítnutí musí mít alespoň 10 znaků");
+			addMessage("Důvod zamítnutí musí mít alespoň 10 znaků", "E");
+			return;
+		}
+		submittingRef.current = true;
 		try {
-			await studentpracticeAPI.updateStudentPracticeStatus(
+			const res = await studentpracticeAPI.updateStudentPracticeStatus(
 				selectedEntity.student_practice_id,
 				"reject",
-				{ reason: rejectReason.trim(), workflowStatus: selectedEntity.workflow_status }
+				{ reason, workflowStatus: selectedEntity.workflow_status }
 			);
-			addMessage("Přihláška byla zamítnuta", "S");
-			setShowPopup(false);
-			setSelectedEntity(null);
-			setRejectReason("");
+			addMessage(
+				res?.workflow_status === "CONTENT_REJECTED"
+					? "Obsah praxe byl zamítnut"
+					: "Přihláška byla zamítnuta",
+				"S"
+			);
+			handleClosePopup();
 			await fetchData();
 		} catch (error) {
 			console.error(error);
 			addMessage(getApiErrorMessage(error, "Chyba při zamítnutí přihlášky"), "E");
+		} finally {
+			submittingRef.current = false;
 		}
 	}
 
@@ -231,8 +255,9 @@ export default function PrihlaskyPage() {
 											<PrihlaskaEntity
 												key={entity.student_practice_id}
 												entity={entity}
+												onApprove={() => handleApprove(entity)}
+												onReject={() => handleOpenReject(entity)}
 												onProfile={() => onProfile(entity)}
-												onSettings={() => handleOpenPopup(entity)}
 											/>
 										))}
 									</Container>
@@ -259,8 +284,9 @@ export default function PrihlaskyPage() {
 								<PrihlaskaEntity
 									key={entity.student_practice_id}
 									entity={entity}
+									onApprove={() => handleApprove(entity)}
+									onReject={() => handleOpenReject(entity)}
 									onProfile={() => onProfile(entity)}
-									onSettings={() => handleOpenPopup(entity)}
 								/>
 							))
 						)}
@@ -271,13 +297,13 @@ export default function PrihlaskyPage() {
 			{showPopup && selectedEntity && (
 				<PopUpCon
 					onClose={handleClosePopup}
-					title={"Změnit stav přihlášky"}
-					text={`Opravdu si přejete změnit stav přihlášky studenta ${selectedEntity.student_full_name}?`}
-					onSubmit={handleSubmit}
-					onReject={handleReject}
+					title={"Zamítnout přihlášku"}
+					text={`Opravdu si přejete zamítnout přihlášku studenta ${selectedEntity.student_full_name}?`}
+					onSubmit={handleReject}
+					onReject={handleClosePopup}
 					variant="gray"
-					onSubmitText={"Schválit"}
-					onRejectText={"Zamítnout"}
+					onSubmitText={"Potvrdit"}
+					onRejectText={"Zrušit"}
 				>
 					<Container property="mt-4 mb-4 px-4">
 						<Paragraph property="text-sm font-medium mb-2">
@@ -285,12 +311,19 @@ export default function PrihlaskyPage() {
 						</Paragraph>
 						<textarea
 							value={rejectReason}
-							onChange={(e) => setRejectReason(e.target.value)}
+							onChange={(e) => {
+								setRejectReason(e.target.value);
+								if (rejectError) setRejectError("");
+							}}
 							placeholder={"Minimálně 10 znaků..."}
 							aria-label={"Důvod zamítnutí"}
 							className="w-full p-3 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 min-h-[80px] resize-none text-sm"
 						/>
-						{rejectReason.trim().length > 0 && rejectReason.trim().length < 10 && (
+						{rejectError ? (
+							<Paragraph property="text-red-500 text-xs mt-2">
+								{rejectError}
+							</Paragraph>
+						) : rejectReason.trim().length > 0 && rejectReason.trim().length < 10 && (
 							<Paragraph property="text-red-500 text-xs mt-2">
 								{"Důvod zamítnutí musí mít alespoň 10 znaků"}
 							</Paragraph>

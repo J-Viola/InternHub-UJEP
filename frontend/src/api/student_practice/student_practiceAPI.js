@@ -1,6 +1,30 @@
 import { useMemo } from "react";
 import { useApi } from "@hooks/useApi";
 
+// FE-002: dřívější PATCH /student-practices/{id}/status/ neexistuje
+// (404) a reject mapoval vše na CONTENT_REJECTED. Nově se každá akce
+// překládá na explicitní state-machine transition (target + reason)
+// podle aktuální fáze — viz audit FE-002 / BL-04.
+export const APPROVE_TARGETS = {
+    APPLIED: 1, // PRELIMINARY_APPROVED — katedra schválí studenta
+    PRELIMINARY_APPROVED: 7, // AWAITING_CONTRACT — organizace souhlasí
+    AWAITING_CONTENT_APPROVAL: 12, // CONTENT_APPROVED — externí praxe
+};
+// H-04/R-08: zamítnutí zasmluvněné (CONTRACTED) nebo ukončené (ENDED)
+// praxe se v UI nenabízí — backend by ho stejně odmítl.
+export const REJECT_TARGETS = {
+    APPLIED: 2, // REJECTED
+    PRELIMINARY_APPROVED: 2,
+    AWAITING_CONTRACT: 2,
+    DOCUMENTS_REJECTED: 2,
+    DOCUMENTS_RESUBMITTED: 2,
+    AWAITING_CONTENT_APPROVAL: 11, // CONTENT_REJECTED — externí obsah
+    CONTENT_REJECTED: 2,
+    CONTENT_APPROVED: 2,
+};
+export const canApproveStatus = (workflowStatus) => Boolean(APPROVE_TARGETS[workflowStatus]);
+export const canRejectStatus = (workflowStatus) => Boolean(REJECT_TARGETS[workflowStatus]);
+
 export const useStudentPracticeAPI = () => {
     const api = useApi();
 
@@ -32,27 +56,6 @@ export const useStudentPracticeAPI = () => {
         }
     };
 
-    // FE-002: dřívější PATCH /student-practices/{id}/status/ neexistuje
-    // (404) a reject mapoval vše na CONTENT_REJECTED. Nově se každá akce
-    // překládá na explicitní state-machine transition (target + reason)
-    // podle aktuální fáze — viz audit FE-002 / BL-04.
-    const APPROVE_TARGETS = {
-        APPLIED: 1, // PRELIMINARY_APPROVED — katedra schválí studenta
-        PRELIMINARY_APPROVED: 7, // AWAITING_CONTRACT — organizace souhlasí
-        AWAITING_CONTENT_APPROVAL: 12, // CONTENT_APPROVED — externí praxe
-    };
-    const REJECT_TARGETS = {
-        APPLIED: 2, // REJECTED
-        PRELIMINARY_APPROVED: 2,
-        AWAITING_CONTRACT: 2,
-        DOCUMENTS_REJECTED: 2,
-        DOCUMENTS_RESUBMITTED: 2,
-        CONTRACTED: 2,
-        ENDED: 2,
-        AWAITING_CONTENT_APPROVAL: 11, // CONTENT_REJECTED — externí obsah
-        CONTENT_REJECTED: 2,
-        CONTENT_APPROVED: 2,
-    };
     const WORKFLOW_STATES = new Set([
         "APPLIED", "PRELIMINARY_APPROVED", "REJECTED", "CONTRACTED", "STARTED", "ENDED",
         "COMPLETED", "AWAITING_CONTRACT", "AWAITING_DOCUMENTS", "DOCUMENTS_REJECTED",

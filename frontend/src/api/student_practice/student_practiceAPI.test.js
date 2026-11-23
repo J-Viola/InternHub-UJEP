@@ -1,5 +1,10 @@
 import { renderHook } from "@testing-library/react";
-import { useStudentPracticeAPI } from "./student_practiceAPI";
+import {
+    useStudentPracticeAPI,
+    canApproveStatus,
+    canRejectStatus,
+    REJECT_TARGETS,
+} from "./student_practiceAPI";
 
 const mockApi = { get: jest.fn(), post: jest.fn() };
 jest.mock("@hooks/useApi", () => ({ useApi: () => mockApi }));
@@ -41,6 +46,27 @@ describe("useStudentPracticeAPI workflow fail-closed", () => {
         const { result } = renderHook(() => useStudentPracticeAPI());
         await expect(result.current.updateStudentPracticeStatus(4, "reject", { workflowStatus })).rejects.toThrow(/Rejection is not allowed/);
         expect(mockApi.post).not.toHaveBeenCalled();
+    });
+
+    test.each(["CONTRACTED", "ENDED"])("H-04: zamítnutí ze stavu %s není v UI nabízeno", async (workflowStatus) => {
+        expect(REJECT_TARGETS).not.toHaveProperty(workflowStatus);
+        expect(canRejectStatus(workflowStatus)).toBe(false);
+
+        const { result } = renderHook(() => useStudentPracticeAPI());
+        await expect(result.current.updateStudentPracticeStatus(4, "reject", { workflowStatus })).rejects.toThrow(/Rejection is not allowed/);
+        expect(mockApi.post).not.toHaveBeenCalled();
+    });
+
+    test.each([
+        ["APPLIED", true],
+        ["PRELIMINARY_APPROVED", true],
+        ["AWAITING_CONTENT_APPROVAL", true],
+        ["CONTRACTED", false],
+        ["ENDED", false],
+        ["STARTED", false],
+        [undefined, false],
+    ])("canApproveStatus(%s) = %s", (workflowStatus, expected) => {
+        expect(canApproveStatus(workflowStatus)).toBe(expected);
     });
 
     test.each(["STARTED", "AWAITING_DOCUMENTS", "CANCELLED"])("recognizes backend workflow state %s", async (workflowStatus) => {
