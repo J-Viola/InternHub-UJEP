@@ -128,6 +128,12 @@ export default function DocsPanel({ entity, docData, handleDownload, handleUploa
 
     if (!Array.isArray(docData)) return null;
 
+    // A-L3-09: kontrola dokumentu se odvozuje ze stavů dokumentů
+    // (schváleno = 1, vráceno k opravě = 2), ne z entity.progress_status.
+    const documentsChecked = docData.some(
+        (doc) => doc.status === 1 || doc.status === 2,
+    );
+
     const isAuthorizedForReview = user.isDepartmentUser() || user.isAdmin();
 
     return(
@@ -144,7 +150,7 @@ export default function DocsPanel({ entity, docData, handleDownload, handleUploa
 
             <Container property={"flex items-center gap-3 mb-4"}>
                 <Paragraph>{"Kontrola dokumentu"}:</Paragraph>
-                {STATUS ?
+                {documentsChecked ?
                     <Container property="bg-green-100 text-green-700 px-3 py-1 rounded-full text-sm font-bold border border-green-200 shadow-sm">
                         {"PROBĚHLA"}
                     </Container>
@@ -155,7 +161,7 @@ export default function DocsPanel({ entity, docData, handleDownload, handleUploa
                 }
 
             </Container>
-            <Headings sizeTag="h3">{"Dokumenty"}</Headings>
+            <Headings sizeTag="h3">{"Dokumentace"}</Headings>
 
             {/* CONTAINERY DOKUMENTŮ / EMPTY STATE */}
             {docData.length === 0 ? (

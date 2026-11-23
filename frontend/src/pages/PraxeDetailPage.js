@@ -4,7 +4,7 @@ import ContainerForEntity from "@core/Container/ContainerForEntity";
 import BackButton from "@core/Button/BackButton";
 import Headings from "@core/Text/Headings";
 import Paragraph from "@components/core/Text/Paragraph";
-import { useParams } from "react-router-dom";
+import { useNavigate, useParams } from "react-router-dom";
 import Button from "@core/Button/Button";
 import StateBadge from "@core/StateBadge";
 import DocsPanel from "@components/Nabidka/DocsPanel";
@@ -38,6 +38,7 @@ const todayIsoDate = () => {
 
 export default function PraxeDetailPage() {
   const { id } = useParams();
+  const navigate = useNavigate();
   const [popUp, setPopUp] = useState(false);
   const [docsPopUp, setDocsPopUp] = useState(false);
   const [rejectPopUp, setRejectPopUp] = useState(false);
@@ -147,7 +148,7 @@ export default function PraxeDetailPage() {
   const handleUpload = async (documentId) => {
     const input = document.createElement("input");
     input.type = "file";
-    input.accept = ".doc,.docx";
+    input.accept = ".pdf,.doc,.docx,.xlsx";
     input.onchange = async (e) => {
       const file = e.target.files[0];
       if (!file) return;
@@ -157,7 +158,8 @@ export default function PraxeDetailPage() {
         addMessage("Dokument úspěšně nahrán", "S");
         fetchData();
       } catch (error) {
-        addMessage("Chyba při nahrávání dokumentu", "E");
+        // A-L3-02: konkrétní důvod ze serveru (formát, velikost) místo generické hlášky.
+        addMessage(getApiErrorMessage(error, "Chyba při nahrávání dokumentu"), "E");
       }
     };
     input.click();
@@ -177,8 +179,12 @@ export default function PraxeDetailPage() {
       // organizace / plná kapacita) — uživatel dostane důvod varováním.
       if (res?.blocked_reason) {
         addMessage(res.detail, "W");
+      } else if (status === 1) {
+        // A-L2-02: toast podle výsledku kontroly.
+        addMessage("Dokument byl schválen", "S");
       } else {
-        addMessage("Dokument byl úspěšně zkontrolován", "S");
+        // A-L4-05 / P3-1: vrácení k opravě je varování.
+        addMessage("Dokument byl vrácen k opravě", "W");
       }
       fetchData();
     } catch (error) {
@@ -467,11 +473,9 @@ export default function PraxeDetailPage() {
             </Container>
           </ContainerForEntity>
 
-          {/* REJECTED / DOCUMENTS_REJECTED BANNER - Show rejection reason */}
-          {entity?.student_practice_status?.workflow_status &&
-            ["REJECTED", "DOCUMENTS_REJECTED"].includes(
-              entity.student_practice_status.workflow_status,
-            ) &&
+          {/* REJECTED BANNER - Show rejection reason (A-L2-03/H-03: jen REJECTED;
+              u DOCUMENTS_REJECTED má vlastní specifický banner níže) */}
+          {entity?.student_practice_status?.workflow_status === "REJECTED" &&
             entity?.student_practice_status?.rejection_reason && (
               <ContainerForEntity property="pl-8 pr-8 pt-4 pb-4 mb-2">
                 <Container property="bg-red-50 border-l-4 border-red-500 p-4 rounded-r-lg shadow-sm">
@@ -502,23 +506,28 @@ export default function PraxeDetailPage() {
               </ContainerForEntity>
             )}
 
-          {/* DOCUMENTS_REJECTED BANNER - C19-B/T2c repair loop: student replaces documents */}
-          {user &&
-            user.isStudent() &&
-            entity?.student_practice_status?.workflow_status === "DOCUMENTS_REJECTED" && (
-              <ContainerForEntity property="pl-8 pr-8 pt-4 pb-4 mb-2">
-                <Container property="bg-red-50 border-l-4 border-red-400 p-4 rounded-r-lg shadow-sm flex flex-col gap-2">
-                  <Paragraph property="text-red-800 font-medium">
-                    {"Dokumenty byly zamítnuty. Nahraďte opravené soubory v panelu dokumentů níže — po nahrání odejdou ke kontrole garantovi."}
+          {/* DOCUMENTS_REJECTED BANNER - C19-B/T2c repair loop.
+              P2-1: důvod vidí všichni (i garant/mentor/admin); návod k nápravě
+              (nahrání oprav) jen student, který soubory nahrazuje. */}
+          {entity?.student_practice_status?.workflow_status === "DOCUMENTS_REJECTED" && (
+            <ContainerForEntity property="pl-8 pr-8 pt-4 pb-4 mb-2">
+              <Container property="bg-red-50 border-l-4 border-red-400 p-4 rounded-r-lg shadow-sm flex flex-col gap-2">
+                <Paragraph property="text-red-800 font-medium">
+                  {"Dokumenty byly zamítnuty."}
+                </Paragraph>
+                {user?.isStudent() && (
+                  <Paragraph property="text-red-700 text-sm">
+                    {"Nahraďte opravené soubory v panelu dokumentů níže — po nahrání odejdou ke kontrole garantovi."}
                   </Paragraph>
-                  {entity?.student_practice_status?.rejection_reason && (
-                    <Paragraph property="text-red-700 text-sm">
-                      {entity.student_practice_status.rejection_reason}
-                    </Paragraph>
-                  )}
-                </Container>
-              </ContainerForEntity>
-            )}
+                )}
+                {entity?.student_practice_status?.rejection_reason && (
+                  <Paragraph property="text-red-700 text-sm">
+                    {entity.student_practice_status.rejection_reason}
+                  </Paragraph>
+                )}
+              </Container>
+            </ContainerForEntity>
+          )}
 
           {/* DOCUMENTS_RESUBMITTED BANNER - C19-B: upload ≠ approval, čeká na review */}
           {entity?.student_practice_status?.workflow_status === "DOCUMENTS_RESUBMITTED" && (
@@ -841,6 +850,23 @@ export default function PraxeDetailPage() {
                       }
                     >
                       {"Zamítnout"}
+                    </Button>
+                  </Container>
+                )}
+
+              {/* A-L3-04: odkaz na evaluaci po ukončení praxe (UC12/13/15).
+                  Student ho nevidí; mentor/garant/admin ano. */}
+              {entity?.student_practice_status?.workflow_status === "ENDED" &&
+                user &&
+                (user.isOrganizationUser() ||
+                  user.isDepartmentUser() ||
+                  user.isAdmin()) && (
+                  <Container property="flex justify-end">
+                    <Button
+                      variant="primary"
+                      onClick={() => navigate(`/evaluace/${id}`)}
+                    >
+                      {"Vyhodnotit"}
                     </Button>
                   </Container>
                 )}

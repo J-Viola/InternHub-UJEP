@@ -96,6 +96,7 @@ describe('PraxeDetailPage — BL-04 role visibility / workflow akce', () => {
             <MemoryRouter initialEntries={['/karta-praxe/5']}>
                 <Routes>
                     <Route path="/karta-praxe/:id" element={<PraxeDetailPage />} />
+                    <Route path="/evaluace/:id" element={<div data-testid="evaluace-route" />} />
                 </Routes>
             </MemoryRouter>
         );
@@ -191,11 +192,37 @@ describe('PraxeDetailPage — BL-04 role visibility / workflow akce', () => {
 
         await waitFor(() => {
             expect(
-                screen.getByText("Dokumenty byly zamítnuty. Nahraďte opravené soubory v panelu dokumentů níže — po nahrání odejdou ke kontrole garantovi.")
+                screen.getByText("Dokumenty byly zamítnuty.")
             ).toBeInTheDocument();
         });
-        // důvod se zobrazí v obou banerech (rejected + opravný)
+        // P2-1: návod k nápravě vidí jen student.
+        expect(
+            screen.getByText("Nahraďte opravené soubory v panelu dokumentů níže — po nahrání odejdou ke kontrole garantovi.")
+        ).toBeInTheDocument();
+        // důvod se zobrazí ve specifickém banneru
         expect(screen.getAllByText('Chybí podpis').length).toBeGreaterThan(0);
+    });
+
+    // P2-1: po zúžení generického banneru musí důvod vidět i garant/mentor/admin.
+    test('P2-1: garant u DOCUMENTS_REJECTED vidí „Dokumenty byly zamítnuty.“ i důvod', async () => {
+        mockGetCard.mockResolvedValue(
+            makeEntity({
+                student_practice_status: {
+                    ...makeEntity().student_practice_status,
+                    workflow_status: 'DOCUMENTS_REJECTED',
+                    rejection_reason: 'Chybí podpis',
+                },
+            })
+        );
+        useUser.mockReturnValue({ user: makeUser('VK') });
+        renderPage();
+
+        expect(await screen.findByText("Dokumenty byly zamítnuty.")).toBeInTheDocument();
+        expect(screen.getByText('Chybí podpis')).toBeInTheDocument();
+        // návod k nápravě se garantovi nezobrazuje
+        expect(
+            screen.queryByText("Nahraďte opravené soubory v panelu dokumentů níže — po nahrání odejdou ke kontrole garantovi.")
+        ).not.toBeInTheDocument();
     });
 
     test('feedback review is available only for ENDED or corrective states', async () => {
@@ -638,5 +665,209 @@ describe('PraxeDetailPage — BL-04 role visibility / workflow akce', () => {
         renderPage();
         fireEvent.click(await screen.findByText("Spravovat"));
         expect(screen.getByText("Schválit")).toBeInTheDocument();
+    });
+
+    // --- WP-7 / A-L3-04: odkaz „Vyhodnotit“ u ENDED ---
+    const endedEntity = () =>
+        makeEntity({
+            student_practice_status: {
+                ...makeEntity().student_practice_status,
+                workflow_status: 'ENDED',
+            },
+        });
+
+    test('A-L3-04: mentor (OWNER) u ENDED vidí Vyhodnotit a proklik vede na /evaluace/:id', async () => {
+        mockGetCard.mockResolvedValue(endedEntity());
+        useUser.mockReturnValue({ user: makeUser('OWNER') });
+        renderPage();
+
+        fireEvent.click(await screen.findByText("Vyhodnotit"));
+        expect(await screen.findByTestId('evaluace-route')).toBeInTheDocument();
+    });
+
+    test('A-L3-04: garant (VK) i admin u ENDED vidí Vyhodnotit, student ne', async () => {
+        mockGetCard.mockResolvedValue(endedEntity());
+
+        useUser.mockReturnValue({ user: makeUser('VK') });
+        const { unmount } = renderPage();
+        expect(await screen.findByText("Vyhodnotit")).toBeInTheDocument();
+        unmount();
+
+        useUser.mockReturnValue({ user: makeUser('admin') });
+        const { unmount: unmountAdmin } = renderPage();
+        expect(await screen.findByText("Vyhodnotit")).toBeInTheDocument();
+        unmountAdmin();
+
+        useUser.mockReturnValue({ user: makeUser('ST') });
+        renderPage();
+        await waitFor(() => expect(mockGetCard).toHaveBeenCalled());
+        expect(screen.queryByText("Vyhodnotit")).not.toBeInTheDocument();
+    });
+
+    // P3-2: INSERTER je také organizační uživatel (mentor).
+    test('P3-2: INSERTER u ENDED vidí Vyhodnotit', async () => {
+        mockGetCard.mockResolvedValue(endedEntity());
+        useUser.mockReturnValue({ user: makeUser('INSERTER') });
+        renderPage();
+
+        expect(await screen.findByText("Vyhodnotit")).toBeInTheDocument();
+    });
+
+    // P3-9: mimo ENDED se odkaz na evaluaci nenabízí.
+    test('P3-9: u jiného stavu než ENDED se Vyhodnotit nezobrazí', async () => {
+        mockGetCard.mockResolvedValue(makeEntity({
+            student_practice_status: {
+                ...makeEntity().student_practice_status,
+                workflow_status: 'CONTRACTED',
+            },
+        }));
+        useUser.mockReturnValue({ user: makeUser('OWNER') });
+        renderPage();
+
+        await waitFor(() => expect(mockGetCard).toHaveBeenCalled());
+        expect(screen.queryByText("Vyhodnotit")).not.toBeInTheDocument();
+    });
+
+    // --- WP-7 / A-L2-02, A-L4-05: toast podle výsledku kontroly dokumentu ---
+    test('A-L2-02: schválení dokumentu hlásí „Dokument byl schválen“', async () => {
+        const feedbackDoc = { id: 42, type: 'feedback', status: 0, review_note: '', uploaded_at: null, late_submission: false };
+        mockGetCard.mockResolvedValue(makeEntity({
+            student_practice_documents: [feedbackDoc],
+            student_practice_status: { ...makeEntity().student_practice_status, workflow_status: 'ENDED' },
+        }));
+        const mockReviewDocument = jest.fn().mockResolvedValue({});
+        useDocumentsAPI.mockReturnValue({
+            downloadDocument: jest.fn(),
+            uploadDocument: jest.fn(),
+            reviewDocument: mockReviewDocument,
+        });
+        useUser.mockReturnValue({ user: makeUser('VK') });
+        renderPage();
+
+        fireEvent.click(await screen.findByText("Schválit"));
+        await waitFor(() => {
+            expect(mockAddMessage).toHaveBeenCalledWith("Dokument byl schválen", 'S');
+        });
+        expect(mockAddMessage).not.toHaveBeenCalledWith("Dokument byl úspěšně zkontrolován", 'S');
+    });
+
+    test('A-L4-05: zamítnutí dokumentu hlásí „Dokument byl vrácen k opravě“', async () => {
+        mockGetCard.mockResolvedValue(makeEntity({
+            student_practice_documents: [{ id: 11, type: 'contract', status: 0 }],
+            student_practice_status: { ...makeEntity().student_practice_status, workflow_status: 'AWAITING_DOCUMENTS' },
+        }));
+        const mockReviewDocument = jest.fn().mockResolvedValue({});
+        useDocumentsAPI.mockReturnValue({
+            downloadDocument: jest.fn(),
+            uploadDocument: jest.fn(),
+            reviewDocument: mockReviewDocument,
+        });
+        jest.spyOn(window, 'prompt').mockReturnValue('Chybí podpis');
+        useUser.mockReturnValue({ user: makeUser('VK') });
+        renderPage();
+
+        fireEvent.click(await screen.findByText("Zamítnout"));
+        await waitFor(() => {
+            expect(mockAddMessage).toHaveBeenCalledWith("Dokument byl vrácen k opravě", "W");
+        });
+        expect(mockAddMessage).not.toHaveBeenCalledWith("Dokument byl úspěšně zkontrolován", "S");
+    });
+
+    // --- WP-7 / A-L2-03, H-03: generický banner jen pro REJECTED ---
+    test('A-L2-03: DOCUMENTS_REJECTED nemá generický banner „Přihláška na praxi byla zamítnuta“', async () => {
+        mockGetCard.mockResolvedValue(makeEntity({
+            student_practice_status: {
+                ...makeEntity().student_practice_status,
+                workflow_status: 'DOCUMENTS_REJECTED',
+                rejection_reason: 'Chybí podpis',
+            },
+        }));
+        useUser.mockReturnValue({ user: makeUser('ST') });
+        renderPage();
+
+        expect(await screen.findByText("Dokumenty byly zamítnuty.")).toBeInTheDocument();
+        expect(screen.queryByText("Přihláška na praxi byla zamítnuta")).not.toBeInTheDocument();
+        expect(screen.getAllByText('Chybí podpis').length).toBeGreaterThan(0);
+    });
+
+    test('A-L2-03: REJECTED generický banner s důvodem zobrazí', async () => {
+        mockGetCard.mockResolvedValue(makeEntity({
+            student_practice_status: {
+                ...makeEntity().student_practice_status,
+                workflow_status: 'REJECTED',
+                rejection_reason: 'Nevhodný obor',
+            },
+        }));
+        useUser.mockReturnValue({ user: makeUser('ST') });
+        renderPage();
+
+        expect(await screen.findByText("Přihláška na praxi byla zamítnuta")).toBeInTheDocument();
+        expect(screen.getByText("Nevhodný obor")).toBeInTheDocument();
+    });
+
+    // --- WP-7 / A-L3-01: picker povoluje PDF/DOC/DOCX/XLSX ---
+    test('A-L3-01: výběr souboru povoluje .pdf, .doc, .docx i .xlsx', async () => {
+        mockGetCard.mockResolvedValue(makeEntity({
+            student_practice_documents: [{ id: 11, type: 'contract', status: 0 }],
+        }));
+        useUser.mockReturnValue({ user: makeUser('ST') });
+
+        const created = [];
+        const realCreateElement = document.createElement.bind(document);
+        jest.spyOn(document, 'createElement').mockImplementation((tag) => {
+            const element = realCreateElement(tag);
+            if (tag === 'input') {
+                element.click = jest.fn();
+                created.push(element);
+            }
+            return element;
+        });
+
+        renderPage();
+        fireEvent.click(await screen.findByText("Nahrát soubor"));
+
+        // P3-4: nezávisle na počtu vytvořených inputů.
+        expect(created.some((element) => element.accept === '.pdf,.doc,.docx,.xlsx')).toBe(true);
+    });
+
+    // --- WP-7 / A-L3-02: chyba uploadu se bere ze serveru ---
+    test('A-L3-02: chyba uploadu zobrazí text ze serveru', async () => {
+        const mockUploadDocument = jest.fn().mockRejectedValue({
+            details: 'Nepodporovaný formát souboru. Povolené formáty: PDF, DOCX, XLSX',
+        });
+        useDocumentsAPI.mockReturnValue({
+            downloadDocument: jest.fn(),
+            uploadDocument: mockUploadDocument,
+            reviewDocument: jest.fn(),
+        });
+        mockGetCard.mockResolvedValue(makeEntity({
+            student_practice_documents: [{ id: 11, type: 'contract', status: 0 }],
+        }));
+        useUser.mockReturnValue({ user: makeUser('ST') });
+
+        const created = [];
+        const realCreateElement = document.createElement.bind(document);
+        jest.spyOn(document, 'createElement').mockImplementation((tag) => {
+            const element = realCreateElement(tag);
+            if (tag === 'input') {
+                element.click = jest.fn();
+                created.push(element);
+            }
+            return element;
+        });
+
+        renderPage();
+        fireEvent.click(await screen.findByText("Nahrát soubor"));
+        const fileInput = created.find((element) => element.type === 'file');
+        await fileInput.onchange({
+            target: { files: [new File(['test'], 'zprava.exe', { type: 'application/octet-stream' })] },
+        });
+
+        await waitFor(() => {
+            expect(mockAddMessage).toHaveBeenCalledWith(
+                'Nepodporovaný formát souboru. Povolené formáty: PDF, DOCX, XLSX',
+                'E'
+            );
+        });
     });
 });

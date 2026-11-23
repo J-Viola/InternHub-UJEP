@@ -65,7 +65,7 @@ describe('EvaluationForm — FE-014 role guard a navigace po uložení', () => {
         await waitFor(() => {
             expect(screen.getByText("Evaluace je dostupná pouze mentorovi.")).toBeInTheDocument();
         });
-        expect(screen.queryByRole('button', { name: "Odeslat" })).not.toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: "Odeslat evaluaci" })).not.toBeInTheDocument();
     });
 
     test('po úspěšném uložení naviguje na kartu praxes (ne na neexistující /praxe/:id)', async () => {
@@ -75,7 +75,7 @@ describe('EvaluationForm — FE-014 role guard a navigace po uložení', () => {
         renderForm();
 
         await waitFor(() => {
-            expect(screen.getByRole('button', { name: "Odeslat" })).toBeInTheDocument();
+            expect(screen.getByRole('button', { name: "Odeslat evaluaci" })).toBeInTheDocument();
         });
 
         // PDF protokol je povinný
@@ -83,7 +83,7 @@ describe('EvaluationForm — FE-014 role guard a navigace po uložení', () => {
         const fileInput = screen.getByLabelText("Podepsaný hodnotící arch (PDF)");
         fireEvent.change(fileInput, { target: { files: [file] } });
 
-        fireEvent.click(screen.getByRole('button', { name: "Odeslat" }));
+        fireEvent.click(screen.getByRole('button', { name: "Odeslat evaluaci" }));
 
         await waitFor(() => {
             expect(mockPost).toHaveBeenCalledTimes(1);
@@ -94,5 +94,48 @@ describe('EvaluationForm — FE-014 role guard a navigace po uložení', () => {
             expect(screen.getByTestId('location')).toHaveTextContent('/karta-praxe/9');
         });
         expect(mockPost).toHaveBeenCalledTimes(1);
+    });
+
+    // --- WP-7 / B-10 (UC12): texty formuláře dle BDD ---
+    test('B-10: nadpis je „Evaluace studenta“ a tlačítko „Odeslat evaluaci“', async () => {
+        useUser.mockReturnValue({ user: makeUser('VY') });
+        renderForm();
+
+        expect(await screen.findByText("Evaluace studenta")).toBeInTheDocument();
+        expect(screen.queryByText("Hodnocení praxe")).not.toBeInTheDocument();
+        expect(screen.getByRole('button', { name: "Odeslat evaluaci" })).toBeInTheDocument();
+    });
+
+    test('UC12 AC-06: bez nahraného archu se zobrazí povinná hláška', async () => {
+        useUser.mockReturnValue({ user: makeUser('VY') });
+        renderForm();
+
+        fireEvent.click(await screen.findByRole('button', { name: "Odeslat evaluaci" }));
+
+        expect(await screen.findByText("Nahrání podepsaného hodnotícího archu je povinné")).toBeInTheDocument();
+        expect(mockPost).not.toHaveBeenCalled();
+    });
+
+    test('UC12 AC-04: ne-PDF soubor je odmítnut hláškou', async () => {
+        useUser.mockReturnValue({ user: makeUser('VY') });
+        renderForm();
+
+        const docx = new File(['test'], 'hodnoceni.docx', { type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' });
+        const fileInput = await screen.findByLabelText("Podepsaný hodnotící arch (PDF)");
+        fireEvent.change(fileInput, { target: { files: [docx] } });
+
+        expect(await screen.findByText("Povolený formát je pouze PDF")).toBeInTheDocument();
+    });
+
+    test('UC12 AC-01: před ukončením praxe se zobrazí hláška o nedostupnosti', async () => {
+        useUser.mockReturnValue({ user: makeUser('VY') });
+        mockGetCard.mockResolvedValue({
+            student_practice_id: 9,
+            student_practice_status: { workflow_status: 'CONTRACTED' },
+        });
+        renderForm();
+
+        expect(await screen.findByText("Evaluace je dostupná až po ukončení praxe")).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: "Odeslat evaluaci" })).toBeDisabled();
     });
 });

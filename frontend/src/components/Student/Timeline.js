@@ -33,7 +33,19 @@ export default function Timeline({ studentPracticeId, currentStatus, refreshKey 
           `/student-practices/${studentPracticeId}/history/`,
         );
         if (!cancelled) {
-          setHistory(response.data?.results || response.data || []);
+          // B-16 (UC03 AC-02): historie je chronologická — nejstarší nahoře.
+          const items = response.data?.results || response.data || [];
+          const sorted = (Array.isArray(items) ? [...items] : []).sort((a, b) => {
+            const aTime = new Date(a?.action_date).getTime();
+            const bTime = new Date(b?.action_date).getTime();
+            const aValid = !Number.isNaN(aTime);
+            const bValid = !Number.isNaN(bTime);
+            if (aValid && bValid) return aTime - bTime;
+            if (aValid) return -1;
+            if (bValid) return 1;
+            return 0;
+          });
+          setHistory(sorted);
           loadedPracticeId.current = studentPracticeId;
         }
       } catch {
@@ -78,7 +90,8 @@ export default function Timeline({ studentPracticeId, currentStatus, refreshKey 
 
       <Container property="space-y-6">
         {history.map((item, index) => {
-          const isLatest = index === 0;
+          // Vzestupné pořadí → nejnovější (zvýrazněný) bod je poslední.
+          const isLatest = index === history.length - 1;
           return (
             <Container key={index} property="relative flex items-start gap-4">
               {/* Bod na časové ose */}

@@ -162,7 +162,7 @@ export default function EvaluationForm() {
       <BackButton />
       <Container property="bg-white mt-4 p-8 rounded-lg shadow-sm">
         <Headings sizeTag="h2" property="text-2xl font-bold mb-6">
-          {"Hodnocení praxe"}
+          {"Evaluace studenta"}
         </Headings>
 
         {!isEnded && entity && (
@@ -295,7 +295,7 @@ export default function EvaluationForm() {
               disabled={submitting || !isEnded || !!pdfError}
               className="bg-blue-600 hover:bg-blue-700 text-white px-6 py-2 rounded-lg font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
             >
-              {submitting ? "Odesílám..." : "Odeslat"}
+              {submitting ? "Odesílám..." : "Odeslat evaluaci"}
             </button>
           </div>
         </form>
