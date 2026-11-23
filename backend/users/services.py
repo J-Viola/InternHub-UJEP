@@ -348,6 +348,64 @@ def get_or_create_stag_user(stag_data: dict, ticket: str):
         raise AuthenticationFailed("Souběžné přihlášení přes STAG. Zkuste to prosím znovu.")
 
 
+def _is_anonymized_account(user) -> bool:
+    """GDPR anonymizovaný účet (viz GDPRService.anonymize_user)."""
+    return bool(user.email) and user.email.startswith("anonymized_")
+
+
+def _apply_stag_identity(user, stag_data: dict, found_by_stag_id: bool, object_type: str):
+    """
+    Doplní identitu uživatele ze STAG dat při přihlášení.
+
+    Účet nalezený podle STAG identifikátoru (os. číslo / učitelské idno) si
+    ponechá login e-mail a jméno se doplní jen, je-li prázdné. Výjimkou je
+    anonymizovaný účet (GDPR) — tomu se identita ze STAGu obnovuje.
+    """
+    email = stag_data["email"]
+    first_name = stag_data["first_name"]
+    last_name = stag_data["last_name"]
+
+    if _is_anonymized_account(user):
+        # Větev je dosažitelná jen při nálezu podle STAG identifikátoru — login
+        # e-mail anonymizovaného účtu (`anonymized_…`) se s e-mailem ze STAGu
+        # nikdy neshoduje, takže nález podle e-mailu sem nespadne.
+        user.email = email
+        user.first_name = first_name or user.first_name
+        user.last_name = last_name or user.last_name
+        # Anonymizace účet deaktivuje; bez aktivace by login skončil na
+        # kontrole deaktivace v _get_or_create_stag_user_inner.
+        user.is_active = True
+        ActionLogService.log(
+            user=None,
+            action_type=ActionLogType.UPDATE,
+            object_type=object_type,
+            object_id=user.id,
+            description="Obnova anonymizovaného účtu při STAG přihlášení.",
+        )
+        return
+
+    if not found_by_stag_id:
+        # Nález podle e-mailu = tentýž účet; jméno se aktualizuje jako dřív.
+        user.first_name = first_name
+        user.last_name = last_name
+        return
+
+    if not user.first_name:
+        user.first_name = first_name
+    if not user.last_name:
+        user.last_name = last_name
+
+    if email and email.lower() != user.email.lower():
+        # Neshoda e-mailu — popis záměrně bez e-mailových adres (PII).
+        ActionLogService.log(
+            user=None,
+            action_type=ActionLogType.UPDATE,
+            object_type=object_type,
+            object_id=user.id,
+            description="Neshoda e-mailu při STAG přihlášení — login e-mail účtu ponechán.",
+        )
+
+
 def _get_or_create_stag_user_inner(stag_data: dict, ticket: str):
     """
     Creates or updates a StudentUser or ProfessorUser based on STAG data.
@@ -393,6 +451,7 @@ def _get_or_create_stag_user_inner(stag_data: dict, ticket: str):
 
     if osCislo:  # This indicates a StudentUser
         user = None
+        found_by_stag_id = False
         # 1. Try finding by email
         try:
             user = StudentUser.objects.get(email__iexact=email)
@@ -400,9 +459,8 @@ def _get_or_create_stag_user_inner(stag_data: dict, ticket: str):
             # 2. Try finding by osCislo
             try:
                 user = StudentUser.objects.get(os_cislo=osCislo)
-                # Found by ID but email is different. Update email.
-                user.email = email
-                user.save()
+                # Found by ID but email is different — login e-mail zůstává.
+                found_by_stag_id = True
             except StudentUser.DoesNotExist:
                 # Not found by email nor ID -> Check for conflict with generic User
                 try:
@@ -435,11 +493,10 @@ def _get_or_create_stag_user_inner(stag_data: dict, ticket: str):
                     pass
 
         if user:
+            _apply_stag_identity(user, stag_data, found_by_stag_id, "StudentUser")
             if not user.is_active:
                 raise AuthenticationFailed("Účet je deaktivován")
             # Update basic info
-            user.first_name = first_name
-            user.last_name = last_name
             user.os_cislo = osCislo
             user.save()
         else:
@@ -453,6 +510,8 @@ def _get_or_create_stag_user_inner(stag_data: dict, ticket: str):
             )
 
         # After student creation/update, try to fetch additional data from STAG
+        # U obnoveného anonymizovaného účtu je toto načtení nové poskytnutí
+        # osobních údajů vlastním STAG ticketem uživatele (ne obnova starých dat).
         if user.os_cislo:
             try:
                 fetch_student_data_from_stag(user, ticket=ticket)
@@ -474,15 +533,15 @@ def _get_or_create_stag_user_inner(stag_data: dict, ticket: str):
     elif ucitIdno:
         # For professors, department assignment is critical, so we must ensure it exists
         user = None
+        found_by_stag_id = False
         try:
             user = ProfessorUser.objects.get(email__iexact=email)
         except ProfessorUser.DoesNotExist:
             # Try to find by ucitIdno if email changed
             try:
                 user = ProfessorUser.objects.get(ucit_idno=ucitIdno)
-                # Found by ID but email is different. Update email.
-                user.email = email
-                user.save()
+                # Found by ID but email is different — login e-mail zůstává.
+                found_by_stag_id = True
             except ProfessorUser.DoesNotExist:
                 # Not found by email nor ID -> Check for conflict with generic User
                 try:
@@ -515,11 +574,10 @@ def _get_or_create_stag_user_inner(stag_data: dict, ticket: str):
                     pass
 
         if user:
+            _apply_stag_identity(user, stag_data, found_by_stag_id, "ProfessorUser")
             if not user.is_active:
                 raise AuthenticationFailed("Účet je deaktivován")
             # Update basic info
-            user.first_name = first_name
-            user.last_name = last_name
             user.save()
         else:
             katedra = info.get("katedra")
