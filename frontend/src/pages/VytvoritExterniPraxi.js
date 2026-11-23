@@ -7,6 +7,7 @@ import ExternalPracticeForm from "@components/Forms/ExternalPracticeForm";
 import { useCodeListAPI } from "@api/code_list/code_listAPI";
 import { useNabidkaAPI } from "@api/nabidka/nabidkaAPI";
 import { useMessage } from "@hooks/MessageContext";
+import { useUser } from "@hooks/UserProvider";
 import { validateRequired } from "@utils/validationUtils";
 import LoadingState from "@components/core/Feedback/LoadingState";
 import ErrorState from "@components/core/Feedback/ErrorState";
@@ -22,6 +23,7 @@ export default function VytvoritExterniPraxi() {
     const nabidkaAPI = useNabidkaAPI();
     const navigate = useNavigate();
     const { addMessage } = useMessage();
+    const { user } = useUser();
 
     const fetchInitData = async () => {
         setLoading(true);
@@ -70,7 +72,7 @@ export default function VytvoritExterniPraxi() {
             }
         });
 
-        // dokument s detaily praxe je povinný (accept.pdf/.docx)
+        // dokument s detaily praxe je povinný (příloha jen PDF)
         if (!formData.external_details_file) {
             newErrors.external_details_file = "Nahrání dokumentu s detaily praxe je povinné";
         }
@@ -92,7 +94,8 @@ export default function VytvoritExterniPraxi() {
             const res = await nabidkaAPI.createExternalPractice(formData);
             if (res) {
                 addMessage("Mimosystémová praxe byla úspěšně vytvořena.", "S");
-                navigate('/nabidka');
+                // Student vidí individuální praxi v sekci /praxe; ostatní role tam přístup nemají.
+                navigate(user?.isStudent?.() ? '/praxe' : '/nabidka');
             }
         } catch (error) {
             console.error("Chyba při vytváření mimosystémové praxe:", error);
@@ -130,7 +133,7 @@ export default function VytvoritExterniPraxi() {
             {!loading && !loadError && (
                 <Container property="bg-white mt-2 p-8 rounded-lg shadow-sm">
                     <Headings sizeTag="h2" property="text-2xl font-bold mb-6">
-                        {"Vytvořit mimosystémovou praxi"}
+                        {"Zadat individuální praxi"}
                     </Headings>
                     <ExternalPracticeForm
                         formData={formData}

@@ -28,64 +28,68 @@ export default function ExternalPracticeForm({
 
   const debouncedIco = useDebounce(formData?.ico, 500);
 
+  const runAresLookup = async (icoValue) => {
+    const sequence = ++aresSequence.current;
+    setAresLoading(true);
+    setAresStatus(null);
+    // Během lookupu jsou pole odemčená; zamknou se až po úspěšném prefillu.
+    setAresLocked(false);
+    try {
+      const data = await aresAPI.getEntityByICO(icoValue);
+      if (sequence !== aresSequence.current) return;
+      if (data && (data.obchodniJmeno || data.name)) {
+        const companyName = data.obchodniJmeno || data.name;
+        const address = data.sidlo?.textovaAdresa || data.address || "";
+        handleChange({
+          employer_name: companyName,
+          address: address,
+          ares_locked: true,
+        });
+        setAresLocked(true);
+        setAresStatus({
+          type: "success",
+          text: data.source === "cache"
+            ? "Údaje firmy načteny z databáze (cache)"
+            : "Údaje firmy načteny z ARES",
+        });
+      } else if (data && data.found === false) {
+        handleChange({ employer_name: "", address: "", ares_locked: false });
+        setAresStatus({ type: "warning", text: "Subjekt s tímto IČO nebyl v registru ARES nalezen" });
+      }
+    } catch (err) {
+      if (sequence !== aresSequence.current) return;
+      handleChange({ employer_name: "", address: "", ares_locked: false });
+      const code = err.code || err.response?.data?.error_code;
+      if (code === "ARES_NOT_FOUND") {
+        // 404 → subjekt nenalezen v ARES, pole odemčená.
+        setAresStatus({ type: "warning", text: "Subjekt s tímto IČO nebyl v registru ARES nalezen" });
+      } else if (
+        code === "ARES_UNAVAILABLE" ||
+        err.response?.status === 503 ||
+        (err.response?.status === 404 && err.response?.data?.manual_input)
+      ) {
+        // 503 → výpadek ARES + cache miss → manuální režim.
+        setAresStatus({ type: "warning", text: "ARES je nedostupný. Vyplňte údaje ručně." });
+      } else {
+        setAresStatus({ type: "warning", text: "Nepodařilo se ověřit IČO v ARES. Zkontrolujte IČO." });
+      }
+    } finally {
+      if (sequence === aresSequence.current) setAresLoading(false);
+    }
+  };
+
   useEffect(() => {
-    if (!debouncedIco || String(debouncedIco).trim().length !== 8) {
+    const ico = String(debouncedIco ?? "").trim();
+    if (ico.length !== 8) {
       setAresStatus(null);
       setAresLocked(false);
       return;
     }
 
-    const fetchAres = async () => {
-      const sequence = ++aresSequence.current;
-      setAresLoading(true);
-      setAresStatus(null);
-      // Během lookupu jsou pole odemčená; zamknou se až po úspěšném prefillu.
-      setAresLocked(false);
-      try {
-        const data = await aresAPI.getEntityByICO(debouncedIco);
-        if (sequence !== aresSequence.current) return;
-        if (data && (data.obchodniJmeno || data.name)) {
-          const companyName = data.obchodniJmeno || data.name;
-          const address = data.sidlo?.textovaAdresa || data.address || "";
-          handleChange({
-            employer_name: companyName,
-            address: address,
-            ares_locked: true,
-          });
-          setAresLocked(true);
-          setAresStatus({
-            type: "success",
-            text: data.source === "cache"
-              ? "Údaje firmy načteny z databáze (cache)"
-              : "Údaje firmy načteny z ARES",
-          });
-        } else if (data && data.found === false) {
-          handleChange({ employer_name: "", address: "", ares_locked: false });
-          setAresStatus({ type: "warning", text: "Subjekt s tímto IČO nebyl v registru ARES nalezen" });
-        }
-      } catch (err) {
-        if (sequence !== aresSequence.current) return;
-        handleChange({ employer_name: "", address: "", ares_locked: false });
-        const code = err.code || err.response?.data?.error_code;
-        if (code === "ARES_NOT_FOUND") {
-          // 404 → subjekt nenalezen v ARES, pole odemčená.
-          setAresStatus({ type: "warning", text: "Subjekt s tímto IČO nebyl v registru ARES nalezen" });
-        } else if (
-          code === "ARES_UNAVAILABLE" ||
-          err.response?.status === 503 ||
-          (err.response?.status === 404 && err.response?.data?.manual_input)
-        ) {
-          // 503 → výpadek ARES + cache miss → manuální režim.
-          setAresStatus({ type: "warning", text: "ARES je nedostupný. Vyplňte údaje ručně." });
-        } else {
-          setAresStatus({ type: "warning", text: "Nepodařilo se ověřit IČO v ARES. Zkontrolujte IČO." });
-        }
-      } finally {
-        if (sequence === aresSequence.current) setAresLoading(false);
-      }
-    };
-
-    fetchAres();
+    // Lookup se řídí jen IČO; useCallback by kvůli nestabilnímu handleChange z rodiče
+    // spouštěl efekt donekonečna.
+    runAresLookup(ico);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [debouncedIco]);
 
   const handleFileChange = (e) => {
@@ -95,10 +99,10 @@ export default function ExternalPracticeForm({
       handleChange({ external_details_file: null });
       return;
     }
-    const isAllowed = /\.(pdf|docx)$/i.test(file.name);
+    const isAllowed = /\.pdf$/i.test(file.name);
     if (!isAllowed) {
       handleChange({ external_details_file: null });
-      setDetailsFileError("Povolené formáty jsou pouze PDF a DOCX");
+      setDetailsFileError("Povolený formát přílohy je pouze PDF.");
       e.target.value = "";
       return;
     }
@@ -116,9 +120,15 @@ export default function ExternalPracticeForm({
     handleChange(value);
   };
 
+  const handleAresSearch = () => {
+    const ico = String(formData?.ico ?? "").trim();
+    if (ico.length !== 8) return;
+    runAresLookup(ico);
+  };
+
   const coefficientOptions = [
-    { label: "0.5", value: "0.5" },
-    { label: "1", value: "1" },
+    { label: "0,5 úvazku (80 h)", value: "0.5" },
+    { label: "1 úvazek (160 h)", value: "1" },
   ];
 
   const availablePositions = [
@@ -136,6 +146,7 @@ export default function ExternalPracticeForm({
 
   return (
     <form
+      noValidate
       onSubmit={(e) => {
         e.preventDefault();
         if (!detailsFileError) handleSubmit();
@@ -202,6 +213,14 @@ export default function ExternalPracticeForm({
             onChange={handleIcoChange}
             error={errors.ico}
           />
+          <button
+            type="button"
+            onClick={handleAresSearch}
+            disabled={String(formData?.ico ?? "").trim().length !== 8 || aresLoading}
+            className="mt-1 text-sm font-semibold text-facultyCol hover:underline disabled:opacity-50 disabled:cursor-not-allowed"
+          >
+            {"Vyhledat v registru ARES"}
+          </button>
           {aresLoading && (
             <p className="text-xs text-blue-600 mt-1">{"Ověřuji IČO v ARES..."}</p>
           )}
@@ -221,8 +240,8 @@ export default function ExternalPracticeForm({
         <TextField
           id="address"
           value={formData?.address}
-          label={"Adresa"}
-          placeholder={"Adresa organizace (nepovinné)"}
+          label={"Sídlo"}
+          placeholder={"Sídlo organizace (nepovinné)"}
           onChange={handleChange}
           error={errors.address}
           disabled={aresLocked}
@@ -250,7 +269,7 @@ export default function ExternalPracticeForm({
           id="coefficient"
           value={formData?.coefficient}
           required={true}
-          label={"Úvazek"}
+          label={"Rozsah hodin"}
           options={coefficientOptions}
           onChange={handleChange}
           error={errors.coefficient}
@@ -259,7 +278,7 @@ export default function ExternalPracticeForm({
         <CustomDatePicker
           id="start_date"
           value={formData?.start_date}
-          label={"Čas období od"}
+          label={"Termín od"}
           required={true}
           onChange={handleChange}
           error={errors.start_date}
@@ -269,7 +288,7 @@ export default function ExternalPracticeForm({
           id="end_date"
           locked={true}
           value={formData?.end_date}
-          label={"Čas období do"}
+          label={"Termín do"}
           required={true}
           onChange={handleChange}
           error={errors.end_date}
@@ -310,8 +329,8 @@ export default function ExternalPracticeForm({
         <TextBox
           id="responsibilities"
           value={formData?.responsibilities}
-          label={"Náplň práce"}
-          placeholder={"Popište náplň práce"}
+          label={"Popis náplně"}
+          placeholder={"Popište náplň praxe"}
           onChange={handleChange}
           error={errors.responsibilities}
         />
@@ -327,7 +346,7 @@ export default function ExternalPracticeForm({
           <input
             type="file"
             id="external_details_file"
-            accept=".pdf,.docx"
+            accept=".pdf"
             onChange={handleFileChange}
             aria-required="true"
             className="block w-full text-sm text-gray-700 file:mr-4 file:py-2 file:px-4 file:rounded-lg file:border-0 file:text-sm file:font-semibold file:bg-blue-50 file:text-blue-700 hover:file:bg-blue-100"
@@ -351,7 +370,7 @@ export default function ExternalPracticeForm({
           type="submit"
           className="bg-facultyCol text-white px-4 py-2 rounded-lg transition-colors duration-200 mt-2 px-16 cursor-pointer"
         >
-          {"Vytvořit praxi"}
+          {"Odeslat ke schválení"}
         </button>
       </Container>
     </form>
