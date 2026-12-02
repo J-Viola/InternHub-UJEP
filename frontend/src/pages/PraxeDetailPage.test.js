@@ -97,6 +97,7 @@ describe('PraxeDetailPage — BL-04 role visibility / workflow akce', () => {
                 <Routes>
                     <Route path="/karta-praxe/:id" element={<PraxeDetailPage />} />
                     <Route path="/evaluace/:id" element={<div data-testid="evaluace-route" />} />
+                    <Route path="/upravit-externi-praxi/:id" element={<div data-testid="upravit-externi-route" />} />
                 </Routes>
             </MemoryRouter>
         );
@@ -423,14 +424,26 @@ describe('PraxeDetailPage — BL-04 role visibility / workflow akce', () => {
         await waitFor(() => expect(mockConfirmContract).toHaveBeenCalledWith('5', expect.any(String)));
     });
 
-    test('resubmit passes the current content-rejected state', async () => {
+    test('WP-13: student v CONTENT_REJECTED vidí "Upravit praxi" a jde na editaci', async () => {
         mockGetCard.mockResolvedValue(makeEntity({
             student_practice_status: { ...makeEntity().student_practice_status, workflow_status: 'CONTENT_REJECTED' },
         }));
         useUser.mockReturnValue({ user: makeUser('ST') });
         renderPage();
-        fireEvent.click(await screen.findByText("Upravit a znovu odeslat"));
-        await waitFor(() => expect(mockUpdateStatus).toHaveBeenCalledWith('5', 'resubmit', { workflowStatus: 'CONTENT_REJECTED' }));
+        expect(screen.queryByText("Upravit a znovu odeslat")).not.toBeInTheDocument();
+        fireEvent.click(await screen.findByText("Upravit praxi"));
+        expect(await screen.findByTestId('upravit-externi-route')).toBeInTheDocument();
+        expect(mockUpdateStatus).not.toHaveBeenCalledWith('5', 'resubmit', expect.anything());
+    });
+
+    test('WP-13: garant v CONTENT_REJECTED tlačítko "Upravit praxi" nevidí', async () => {
+        mockGetCard.mockResolvedValue(makeEntity({
+            student_practice_status: { ...makeEntity().student_practice_status, workflow_status: 'CONTENT_REJECTED' },
+        }));
+        useUser.mockReturnValue({ user: makeUser('VY') });
+        renderPage();
+        await waitFor(() => expect(mockGetCard).toHaveBeenCalled());
+        expect(screen.queryByText("Upravit praxi")).not.toBeInTheDocument();
     });
 
     test('FE-002: schválení posílá workflowStatus pro volbu explicitního cíle', async () => {

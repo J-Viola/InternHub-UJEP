@@ -299,18 +299,6 @@ export default function PraxeDetailPage() {
     }
   };
 
-  const handleResubmit = async () => {
-    try {
-      await studentpraticeAPI.updateStudentPracticeStatus(id, "resubmit", {
-        workflowStatus: entity?.student_practice_status?.workflow_status,
-      });
-      addMessage("Praxe byla znovu odeslána ke schválení", "S");
-      fetchData();
-    } catch (error) {
-      addMessage(getApiErrorMessage(error, "Chyba při opětovném odesílání praxe"), "E");
-    }
-  };
-
   const handleWithdraw = async () => {
     try {
       await studentpraticeAPI.withdrawApplication(id);
@@ -499,8 +487,12 @@ export default function PraxeDetailPage() {
                     {`Obsah praxe byl zamítnut. Důvod: ${entity.student_practice_status.rejection_reason ||
                         "Není uvedeno"}`}
                   </Paragraph>
-                  <Button variant="primary" onClick={handleResubmit} property="w-fit">
-                    {"Upravit a znovu odeslat"}
+                  <Button
+                    variant="primary"
+                    onClick={() => navigate(`/upravit-externi-praxi/${id}`)}
+                    property="w-fit"
+                  >
+                    {"Upravit praxi"}
                   </Button>
                 </Container>
               </ContainerForEntity>

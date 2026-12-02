@@ -18,6 +18,8 @@ export default function ExternalPracticeForm({
   handleSubmit,
   errors = {},
   subjects = [],
+  isEdit = false,
+  existingFileName = "",
 }) {
   const aresAPI = useAresAPI();
   const [aresLoading, setAresLoading] = useState(false);
@@ -79,6 +81,11 @@ export default function ExternalPracticeForm({
   };
 
   useEffect(() => {
+    // P2b: v režimu úpravy se ARES automaticky nedotazuje — předvyplněné IČO
+    // by jinak hned po načtení přepsalo uložené údaje. Zůstává jen ruční
+    // tlačítko „Vyhledat v registru ARES“.
+    if (isEdit) return;
+
     const ico = String(debouncedIco ?? "").trim();
     if (ico.length !== 8) {
       setAresStatus(null);
@@ -341,16 +348,23 @@ export default function ExternalPracticeForm({
         <div>
           <label htmlFor="external_details_file" className="block text-base font-medium text-gray-700 mb-1">
             {"Dokument s detaily praxe"}
-            <span className="text-red-600 ml-1">*</span>
+            {!isEdit && <span className="text-red-600 ml-1">*</span>}
           </label>
           <input
             type="file"
             id="external_details_file"
             accept=".pdf"
             onChange={handleFileChange}
-            aria-required="true"
+            aria-required={!isEdit}
             className="block w-full text-sm text-gray-700 file:mr-4 file:py-2 file:px-4 file:rounded-lg file:border-0 file:text-sm file:font-semibold file:bg-blue-50 file:text-blue-700 hover:file:bg-blue-100"
           />
+          {isEdit && (
+            <Paragraph property="text-xs text-gray-500 mt-1">
+              {existingFileName
+                ? `Aktuální příloha: ${existingFileName}. Nový soubor nahrajte jen v případě změny.`
+                : "Ponechte prázdné, pokud přílohu neměníte."}
+            </Paragraph>
+          )}
           {(detailsFileError || errors.external_details_file) && (
             <Paragraph property="text-red-500 text-sm mt-1" role="alert">
               {detailsFileError || errors.external_details_file}
@@ -370,7 +384,7 @@ export default function ExternalPracticeForm({
           type="submit"
           className="bg-facultyCol text-white px-4 py-2 rounded-lg transition-colors duration-200 mt-2 px-16 cursor-pointer"
         >
-          {"Odeslat ke schválení"}
+          {isEdit ? "Uložit a odeslat ke schválení" : "Odeslat ke schválení"}
         </button>
       </Container>
     </form>

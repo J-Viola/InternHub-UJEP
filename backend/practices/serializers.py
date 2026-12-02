@@ -526,10 +526,56 @@ class ExternalPracticeSerializer(PracticeSkillsSemesterMixin, serializers.ModelS
             raise serializers.ValidationError(PracticeMessages.DATE_IN_PAST)
         if start and end and end < start:
             raise serializers.ValidationError(PracticeMessages.END_DATE_BEFORE_START)
-        # externí praxe vyžaduje dokument s detaily praxe.
-        if not data.get("external_details_file"):
+        # externí praxe vyžaduje dokument s detaily praxe; při úpravě stačí
+        # příloha, která je už uložená u praxe (mění se jen tehdy, když ji klient pošle).
+        existing_file = getattr(self.instance, "external_details_file", None) if self.instance is not None else None
+        if not data.get("external_details_file") and not existing_file:
             raise serializers.ValidationError({"external_details_file": EXTERNAL_DETAILS_REQUIRED})
         return self.normalize_skills(data)
+
+    _EXTERNAL_EMPLOYER_FIELDS = {
+        "employer_name": "name",
+        "contact_person": "contact_name",
+        "contact_email": "contact_email",
+        "ico": "ico",
+        "address": "address",
+        "contact_phone": "contact_phone",
+    }
+
+    def update(self, instance, validated_data):
+        """WP-13: úprava individuální praxe — textové údaje firmy se přepisují do existujícího záznamu."""
+        from practices.models import ExternalEmployerInfo
+
+        # P1: prázdná (None/„“) příloha znamená „ponechat stávající soubor“ —
+        # bez tohoto by ji ModelSerializer přepsal na None a soubor by zmizel.
+        if "external_details_file" in validated_data and not validated_data["external_details_file"]:
+            validated_data.pop("external_details_file")
+
+        employer_data = {
+            model_field: validated_data.pop(field)
+            for field, model_field in self._EXTERNAL_EMPLOYER_FIELDS.items()
+            if field in validated_data
+        }
+
+        if employer_data:
+            external_info = instance.external_employer
+            if external_info is None:
+                external_info = ExternalEmployerInfo.objects.create(
+                    name=employer_data.pop("name", ""),
+                    ico=employer_data.pop("ico", ""),
+                    address=employer_data.pop("address", ""),
+                    contact_name=employer_data.pop("contact_name", ""),
+                    contact_email=employer_data.pop("contact_email", ""),
+                    contact_phone=employer_data.pop("contact_phone", ""),
+                    created_by=self.context["request"].user,
+                )
+            else:
+                for model_field, value in employer_data.items():
+                    setattr(external_info, model_field, value)
+                external_info.save()
+            instance.external_employer = external_info
+
+        return super().update(instance, validated_data)
 
     def create(self, validated_data):
         from practices.models import ExternalEmployerInfo
@@ -587,3 +633,28 @@ class ExternalPracticeSerializer(PracticeSkillsSemesterMixin, serializers.ModelS
                 validated_data["end_date"] = calculate_end_date(start_date, coefficient=validated_data.get("coefficient"))
 
         return super().create(validated_data)
+
+
+class ExternalPracticePrefillSerializer(serializers.Serializer):
+    """WP-13: read-only data pro předvyplnění formuláře úpravy individuální praxe."""
+
+    student_practice_id = serializers.IntegerField()
+    practice_id = serializers.IntegerField()
+    workflow_status = serializers.CharField()
+    workflow_status_label = serializers.CharField()
+    rejection_reason = serializers.CharField(allow_null=True, allow_blank=True)
+    employer_name = serializers.CharField(allow_blank=True)
+    contact_person = serializers.CharField(allow_blank=True)
+    contact_email = serializers.CharField(allow_blank=True)
+    ico = serializers.CharField(allow_blank=True)
+    address = serializers.CharField(allow_blank=True)
+    contact_phone = serializers.CharField(allow_blank=True)
+    subject_id = serializers.IntegerField(allow_null=True)
+    title = serializers.CharField()
+    description = serializers.CharField(allow_blank=True)
+    responsibilities = serializers.CharField(allow_blank=True)
+    available_positions = serializers.IntegerField(allow_null=True)
+    start_date = FormattedDateField(allow_null=True)
+    end_date = FormattedDateField(allow_null=True)
+    coefficient = serializers.DecimalField(max_digits=4, decimal_places=2, allow_null=True)
+    external_details_file_name = serializers.CharField(allow_blank=True)

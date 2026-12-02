@@ -10,6 +10,7 @@ import PraxePage from '@pages/PraxePage';
 import StudentPage from '@pages/StudentsPage';
 import VytvoritNabidku from '@pages/VytvoritNabidku';
 import VytvoritExterniPraxi from '@pages/VytvoritExterniPraxi';
+import UpravitExterniPraxi from '@pages/UpravitExterniPraxi';
 import EvaluationForm from '@pages/EvaluationForm';
 import UpravitNabidku from '@pages/UpravitNabidku';
 import RegistracePage from '@pages/RegistracePage';
@@ -70,6 +71,7 @@ const PraxePageW          = w(PraxePage);
 const StudentPageW        = w(StudentPage);
 const VytvoritNabidkuW    = w(VytvoritNabidku);
 const VytvoritExterniPraxiW = w(VytvoritExterniPraxi);
+const UpravitExterniPraxiW = w(UpravitExterniPraxi);
 const EvaluationFormW     = w(EvaluationForm);
 const UpravitNabidkuW     = w(UpravitNabidku);
 const RegistracePageW     = w(RegistracePage);
@@ -122,6 +124,7 @@ const AppRoutes = () => {
         <Route path="/students/:id?" element={<ProtectedRoute allowedRoles={['VY', 'VK', 'OWNER', 'INSERTER', 'admin']}><StudentPageW /></ProtectedRoute>} />
         <Route path="/vytvorit-nabidku" element={<ProtectedRoute allowedRoles={['OWNER', 'INSERTER', 'admin']}><VytvoritNabidkuW /></ProtectedRoute>} />
         <Route path="/vytvorit-externi-praxi" element={<ProtectedRoute allowedRoles={['ST', 'VY', 'VK', 'admin']}><VytvoritExterniPraxiW /></ProtectedRoute>} />
+        <Route path="/upravit-externi-praxi/:id" element={<ProtectedRoute allowedRoles={['ST']}><UpravitExterniPraxiW /></ProtectedRoute>} />
         <Route path="/upravit-nabidku/:id" element={<ProtectedRoute allowedRoles={['OWNER', 'INSERTER', 'admin']}><UpravitNabidkuW /></ProtectedRoute>} />
         <Route path="/logout" element={<ProtectedRoute><LogoutUser /></ProtectedRoute>} />
         <Route path="/users/:type" element={<ProtectedRoute allowedRoles={['VK', 'OWNER', 'INSERTER', 'admin']}><UserCRUDPageW /></ProtectedRoute>} />

@@ -35,6 +35,7 @@ urlpatterns = [
     path("<int:pk>/cancel/", CancelPracticeView.as_view(), name="practice-cancel"),
     path("<int:pk>/close-applications/", CloseApplicationsView.as_view(), name="practice-close-applications"),
     path("external/", ExternalPracticeView.as_view(), name="practice-external"),
+    path("external/<int:student_practice_id>/", ExternalPracticeView.as_view(), name="practice-external-detail"),
     # API Routers
     path("", include(student_router.urls)),
     path("", include(employer_router.urls)),

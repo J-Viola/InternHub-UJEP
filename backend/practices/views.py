@@ -11,6 +11,7 @@ from notifications.models import NotificationType
 from notifications.services import EmailService, NotificationService
 from rest_framework import filters, generics, permissions, status, viewsets
 from rest_framework.decorators import action
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
@@ -31,6 +32,7 @@ from practices.serializers import (
     CloseApplicationsSerializer,
     EndDateRequestSerializer,
     EndDateResponseSerializer,
+    ExternalPracticePrefillSerializer,
     ExternalPracticeSerializer,
     OrganizationPracticeSerializer,
     PracticeApprovalSerializer,
@@ -996,6 +998,11 @@ class ExternalPracticeView(APIView):
     """
     POST /api/practices/external/
     Vytvoří mimosystémovou praxi (bez registrované firmy).
+
+    WP-13 (R-03): GET/PUT/PATCH /api/practices/external/{student_practice_id}/
+    načte a upraví individuální praxi po zamítnutí obsahu (jen student-vlastník
+    přihlášky ve stavu CONTENT_REJECTED); po uložení se přihláška posune zpět
+    do AWAITING_CONTENT_APPROVAL a garant dostane notifikaci.
     """
 
     permission_classes = [IsAuthenticated, IsStudentOrStaff]
@@ -1007,7 +1014,10 @@ class ExternalPracticeView(APIView):
         request=ExternalPracticeSerializer,
         responses={201: PracticeSerializer},
     )
-    def post(self, request):
+    def post(self, request, student_practice_id=None):
+        if student_practice_id is not None:
+            return Response({"detail": "Metoda není podporována."}, status=status.HTTP_405_METHOD_NOT_ALLOWED)
+
         serializer = ExternalPracticeSerializer(data=request.data, context={"request": request})
         serializer.is_valid(raise_exception=True)
 
@@ -1035,3 +1045,129 @@ class ExternalPracticeView(APIView):
             return Response({"detail": str(e)}, status=status.HTTP_400_BAD_REQUEST)
 
         return Response(PracticeSerializer(practice).data, status=status.HTTP_201_CREATED)
+
+    def _get_editable_student_practice(self, request, student_practice_id):
+        """WP-13: upravit smí jen student, který praxi vytvořil, a jen v CONTENT_REJECTED."""
+        from student_practices.models import StudentPractice, StudentPracticeWorkflowState
+
+        sp = get_object_or_404(
+            StudentPractice.objects.select_related("practice__external_employer", "practice__subject"),
+            pk=student_practice_id,
+            is_cancelled=False,
+        )
+        if sp.user_id != request.user.pk:
+            raise PermissionDenied("Upravit individuální praxi může jen student, který ji podal.")
+        if sp.practice is None or not sp.practice.is_external:
+            raise ValidationError({"detail": "Úprava je dostupná jen pro individuální praxi."})
+        # P2a: úprava mění samotnou praxi, ne jen přihlášku → smí ji jen její
+        # tvůrce. Druhý student přihlášený na tutéž praxi (i ve stejném stavu)
+        # dostane 403 a praxi nepřepíše.
+        creator_id = sp.practice.external_employer.created_by_id if sp.practice.external_employer else None
+        if creator_id != request.user.pk:
+            raise PermissionDenied("Upravit individuální praxi může jen student, který ji vytvořil.")
+        if sp.workflow_state != StudentPracticeWorkflowState.CONTENT_REJECTED:
+            raise ValidationError({"detail": "Individuální praxi lze upravit jen po zamítnutí obsahu."})
+        return sp
+
+    def _prefill_data(self, sp):
+        practice = sp.practice
+        info = practice.external_employer
+        details_file = practice.external_details_file
+        return {
+            "student_practice_id": sp.student_practice_id,
+            "practice_id": practice.practice_id,
+            "workflow_status": sp.workflow_status,
+            "workflow_status_label": sp.workflow_status_label,
+            "rejection_reason": sp.rejection_reason or "",
+            "employer_name": info.name if info else "",
+            "contact_person": info.contact_name if info else "",
+            "contact_email": info.contact_email if info else "",
+            "ico": info.ico if info else "",
+            "address": info.address if info else "",
+            "contact_phone": info.contact_phone if info else "",
+            "subject_id": practice.subject_id,
+            "title": practice.title,
+            "description": practice.description or "",
+            "responsibilities": practice.responsibilities or "",
+            "available_positions": practice.available_positions,
+            "start_date": practice.start_date,
+            "end_date": practice.end_date,
+            "coefficient": practice.coefficient,
+            "external_details_file_name": details_file.name.rsplit("/", 1)[-1] if details_file else "",
+        }
+
+    @extend_schema(
+        summary="Get external practice for editing",
+        description="Vrátí data individuální praxe pro předvyplnění formuláře úpravy (jen student-vlastník, stav CONTENT_REJECTED).",
+        tags=["Practices - External"],
+        responses={200: ExternalPracticePrefillSerializer},
+    )
+    def get(self, request, student_practice_id=None):
+        if student_practice_id is None:
+            return Response({"detail": "Metoda není podporována."}, status=status.HTTP_405_METHOD_NOT_ALLOWED)
+        sp = self._get_editable_student_practice(request, student_practice_id)
+        return Response(ExternalPracticePrefillSerializer(self._prefill_data(sp)).data)
+
+    @extend_schema(
+        summary="Update external practice",
+        description="Upraví individuální praxi po zamítnutí obsahu a odešle ji znovu ke schválení.",
+        tags=["Practices - External"],
+        request=ExternalPracticeSerializer,
+        responses={200: PracticeSerializer},
+    )
+    def put(self, request, student_practice_id=None):
+        if student_practice_id is None:
+            return Response({"detail": "Metoda není podporována."}, status=status.HTTP_405_METHOD_NOT_ALLOWED)
+        return self._update(request, student_practice_id, partial=False)
+
+    @extend_schema(
+        summary="Partially update external practice",
+        description="Částečná úprava individuální praxe po zamítnutí obsahu (CONTENT_REJECTED → AWAITING_CONTENT_APPROVAL).",
+        tags=["Practices - External"],
+        request=ExternalPracticeSerializer,
+        responses={200: PracticeSerializer},
+    )
+    def patch(self, request, student_practice_id=None):
+        if student_practice_id is None:
+            return Response({"detail": "Metoda není podporována."}, status=status.HTTP_405_METHOD_NOT_ALLOWED)
+        return self._update(request, student_practice_id, partial=True)
+
+    def _update(self, request, student_practice_id, partial):
+        from student_practices.models import StudentPracticeWorkflowState
+        from student_practices.services import StudentPracticeService
+
+        sp = self._get_editable_student_practice(request, student_practice_id)
+        serializer = ExternalPracticeSerializer(
+            sp.practice,
+            data=request.data,
+            partial=partial,
+            context={"request": request},
+        )
+        serializer.is_valid(raise_exception=True)
+
+        try:
+            with transaction.atomic():
+                practice = serializer.save()
+
+                ActionLogService.log(
+                    user=request.user,
+                    action_type=ActionLogType.UPDATE,
+                    object_type="Practice",
+                    object_id=practice.pk,
+                    description=f"Úprava mimosystémové praxe '{practice.title}' aktérem #{request.user.pk}",
+                )
+
+                # R-03/H-05: úprava je změna obsahu → nový dokument se tu
+                # nevyžaduje (require_new_document=False). Notifikaci garantovi
+                # (CONTENT_RESUBMITTED) řeší služba stejně jako u opětovného odeslání.
+                StudentPracticeService.transition_student_practice_state(
+                    sp=sp,
+                    target_state=StudentPracticeWorkflowState.AWAITING_CONTENT_APPROVAL,
+                    actor=request.user,
+                    reason="Úprava obsahu individuální praxe",
+                    require_new_document=False,
+                )
+        except ValueError as e:
+            return Response({"detail": str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+        return Response(PracticeSerializer(practice).data)

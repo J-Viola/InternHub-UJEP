@@ -272,6 +272,45 @@ export const useNabidkaAPI = () => {
         }
     }, [api]);
 
+    // WP-13: načtení individuální praxe pro předvyplnění formuláře úpravy
+    // (student-vlastník, stav „Zamítnutí obsahu“).
+    const getExternalPractice = useCallback(async (studentPracticeId) => {
+        try {
+            const response = await api.get(`/practices/external/${studentPracticeId}/`);
+            return response && response.data ? response.data : null;
+        } catch (error) {
+            console.error("Chyba při získávání individuální praxe:", error);
+            throw error;
+        }
+    }, [api]);
+
+    // WP-13: uložení úpravy individuální praxe → backend přihlášku posune
+    // zpět do „Čeká na schválení obsahu“ a notifikuje garanta.
+    const updateExternalPractice = useCallback(async (studentPracticeId, data) => {
+        try {
+            const hasFile = data instanceof FormData ||
+                (data && Object.values(data).some(v =>
+                    v instanceof File || (Array.isArray(v) && v.some(item => item instanceof File))
+                ));
+
+            const payload = hasFile && !(data instanceof FormData) ? buildFormData(data) : data;
+
+            const response = await api.put(`/practices/external/${studentPracticeId}/`, payload, {
+                headers: {
+                    'Content-Type': hasFile ? 'multipart/form-data' : 'application/json',
+                },
+            });
+
+            if (response && response.data) {
+                return response.data;
+            }
+            return null;
+        } catch (error) {
+            console.error("Chyba při úpravě mimosystémové praxe:", error);
+            throw error;
+        }
+    }, [api]);
+
     const toggleFavorite = useCallback(async (id) => {
         try {
             const response = await api.post(`/practices/student/${id}/toggle_favorite/`);
@@ -298,9 +337,12 @@ export const useNabidkaAPI = () => {
         updateNabidka,
         getAdminPractices,
         toggleFavorite,
-        createExternalPractice
+        createExternalPractice,
+        getExternalPractice,
+        updateExternalPractice
     }), [getNabidky, getNabidkaById, getEmployerNabidkaById, createNabidka, applyNabidka,
         getPracticeUserRelations, getOrganizationPractices, getNabidkyByUserDepartment,
         changeStatus, transitionPractice, cancelPractice, calculateEndDate, updateNabidka,
-        getAdminPractices, toggleFavorite, createExternalPractice]);
+        getAdminPractices, toggleFavorite, createExternalPractice, getExternalPractice,
+        updateExternalPractice]);
 };
