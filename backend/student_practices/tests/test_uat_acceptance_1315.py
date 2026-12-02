@@ -7,7 +7,7 @@ Standardní cyklus (UC-13):
 - 13-05  organizace zamítne přihlášku s důvodem → REJECTED
 - 13-06  student nahraje smluvní dokument v AWAITING_CONTRACT → AWAITING_DOCUMENTS
 - 13-07  garant schválí smluvní dokument → CONTRACTED (obě osy + schválený dokument)
-- 13-08  garant zamítne dokument → DOCUMENTS_REJECTED; opravný upload → DOCUMENTS_RESUBMITTED
+- 13-08  garant zamítne dokument → DOCUMENTS_REJECTED; opravný upload → AWAITING_DOCUMENTS (R-04)
 - 13-10  závěrečné dokumenty schváleny v ENDED → COMPLETED + PDF protokol
 
 Individuální cyklus (UC-15):
@@ -16,7 +16,7 @@ Individuální cyklus (UC-15):
 - 15-03  garant zamítne obsah s důvodem → CONTENT_REJECTED; student upraví → zpět do čekání
 - 15-04  garant potvrdí fyzické doručení smluv → CONTRACTED (NÁLEZ: blokováno osami)
 - 15-06  závěrečné dokumenty → COMPLETED + protokol
-- 15-07  zamítnutí závěrečných dokumentů → DOCUMENTS_REJECTED; oprava → DOCUMENTS_RESUBMITTED → ENDED
+- 15-07  zamítnutí závěrečných dokumentů → DOCUMENTS_REJECTED; oprava → ENDED (doklad PENDING, R-04)
 
 Odchylky od UAT jsou označené ``ODCHYLKA`` v docstringu konkrétního testu;
 skutečný stavový automat je v ``student_practices/services.py``
@@ -352,10 +352,10 @@ class UAT13StandardCycleTests(UAT1315FixtureMixin, TestCase):
 
     def test_13_08_garant_rejects_document_then_student_resubmits(self):
         """TC-13-08: garant zamítne dokument s důvodem → DOCUMENTS_REJECTED;
-        student nahraje opravený dokument → DOCUMENTS_RESUBMITTED.
+        student nahraje opravený smluvní dokument → AWAITING_DOCUMENTS
+        (BDD UC13 AC-LC-08: „Čeká na schválení dokumentů“).
 
-        Label ``DOCUMENTS_RESUBMITTED`` je „Opravené dokumenty čekají na
-        kontrolu“ (odpovídá UAT stavu „Dokumenty znovu odeslány“).
+        Upload ≠ approval: dokument zůstává PENDING a garant ho znovu rozhoduje.
         """
         sp = self.make_sp(self.student, state=StudentPracticeWorkflowState.AWAITING_DOCUMENTS)
         contract = self.attach_document(sp, DocumentType.CONTRACT, status=DocumentStatus.PENDING)
@@ -374,10 +374,9 @@ class UAT13StandardCycleTests(UAT1315FixtureMixin, TestCase):
         self.assertEqual(resubmitted.status_code, 201, resubmitted.data)
         sp.refresh_from_db()
         contract.refresh_from_db()
-        self.assertEqual(sp.workflow_state, StudentPracticeWorkflowState.DOCUMENTS_RESUBMITTED)
+        self.assertEqual(sp.workflow_state, StudentPracticeWorkflowState.AWAITING_DOCUMENTS)
+        self.assertEqual(sp.workflow_status_label, "Čeká na schválení dokumentů")
         self.assertEqual(contract.status, DocumentStatus.PENDING)  # upload ≠ approval
-        # Label pro DOCUMENTS_RESUBMITTED je nyní definovaný.
-        self.assertEqual(sp.workflow_status_label, "Opravené dokumenty čekají na kontrolu")
 
     def test_13_10_final_documents_approved_in_ended_completes_and_generates_pdf(self):
         """TC-13-10: závěrečné dokumenty schváleny v ENDED → COMPLETED + PDF protokol.
@@ -607,12 +606,12 @@ class UAT15IndividualCycleTests(UAT1315FixtureMixin, TestCase):
 
     def test_15_07_garant_rejects_final_documents_to_documents_rejected(self):
         """TC-15-07 (UAT cesta): garant zamítne závěrečné dokumenty v ENDED →
-        DOCUMENTS_REJECTED; student nahraje opravené → DOCUMENTS_RESUBMITTED →
-        návrat do ENDED (BDD UC15 AC-LM-07).
+        DOCUMENTS_REJECTED; student nahraje opravené → návrat do ENDED
+        (BDD UC15 AC-LM-07), doklad zůstává PENDING.
 
         ``process_document_review`` posouvá přihlášku do DOCUMENTS_REJECTED
         i při zamítnutí závěrečného (FEEDBACK) dokumentu ve stavu ENDED, takže
-        se spustí plný opravný cyklus: upload → review APPROVED → ENDED.
+        se spustí plný opravný cyklus: upload → ENDED → review garantem.
         """
         external = self.make_practice(title="UAT15 opravný cyklus", external=True)
         sp = self.make_sp(
@@ -633,35 +632,33 @@ class UAT15IndividualCycleTests(UAT1315FixtureMixin, TestCase):
         self.assertEqual(
             sp.workflow_state,
             StudentPracticeWorkflowState.DOCUMENTS_REJECTED,
-            "Zamítnutí závěrečného (FEEDBACK) dokumentu v ENDED má převést SP " "do DOCUMENTS_REJECTED a spustit opravný cyklus.",
+            "Zamítnutí závěrečného (FEEDBACK) dokumentu v ENDED má převést SP do DOCUMENTS_REJECTED a spustit opravný cyklus.",
         )
 
         resubmitted = self.upload_document(feedback, actor=self.student, name="zaverecny_protokol_oprava.pdf")
 
         self.assertEqual(resubmitted.status_code, 201, resubmitted.data)
         sp.refresh_from_db()
-        self.assertEqual(sp.workflow_state, StudentPracticeWorkflowState.DOCUMENTS_RESUBMITTED)
+        feedback.refresh_from_db()
+        self.assertEqual(sp.workflow_state, StudentPracticeWorkflowState.ENDED)
+        self.assertEqual(sp.workflow_status_label, "Ukončeno")
+        self.assertEqual(feedback.status, DocumentStatus.PENDING)
 
-        # Review opravy (rozhodnutí 4B): praxe byla zasmluvněná a FEEDBACK je
-        # schválený → garant jedním „Schválit“ u dokumentu vrátí praxi do ENDED.
+        # Garant opravu znovu rozhodne jako při prvním nahrání; schválení
+        # závěrečného dokladu stav nemění (ENDED → COMPLETED je samostatná akce).
         self.assertEqual(
             self.review_document(feedback, self.garant, DocumentStatus.APPROVED.value).status_code,
             200,
         )
         sp.refresh_from_db()
         self.assertEqual(sp.workflow_state, StudentPracticeWorkflowState.ENDED)
-        self.assertEqual(sp.workflow_status_label, "Ukončeno")
 
-    def test_15_07_actual_repair_loop_works_only_for_contract_document(self):
-        """TC-15-07 (skutečný dosažitelný automat): opravná smyčka v ENDED
-        funguje jen tehdy, je-li zamítnut dokument typu CONTRACT.
+    def test_15_07_contract_repair_after_end_returns_to_ended(self):
+        """TC-15-07: smlouva opravovaná až po ukončení vrací praxi do ENDED
+        (rozhoduje původ — zasmluvněná praxe — ne jen typ dokumentu).
 
-        ODCHYLKA: UAT/BDD mluví o „závěrečných dokumentech“ bez typu; kód
-        napojuje přechod ENDED → DOCUMENTS_REJECTED výhradně na CONTRACT
-        dokument. Po opravném nahrání navíc přechod do ENDED neprovede upload
-        sám — review musí opravný dokument schválit (C19-B/T2c, finding 5)
-        a teprve explicitní přechod DOCUMENTS_RESUBMITTED → ENDED vrátí
-        praxi do „Ukončeno“.
+        ``process_document_review`` posouvá SP do DOCUMENTS_REJECTED i při
+        zamítnutí smluvního dokumentu v ENDED; upload opravy ho vrací zpět.
         """
         external = self.make_practice(title="UAT15 oprava smlouvy", external=True)
         sp = self.make_sp(
@@ -684,23 +681,14 @@ class UAT15IndividualCycleTests(UAT1315FixtureMixin, TestCase):
 
         self.assertEqual(resubmitted.status_code, 201, resubmitted.data)
         sp.refresh_from_db()
-        self.assertEqual(sp.workflow_state, StudentPracticeWorkflowState.DOCUMENTS_RESUBMITTED)
+        contract.refresh_from_db()
+        self.assertEqual(sp.workflow_state, StudentPracticeWorkflowState.ENDED)
+        self.assertEqual(sp.workflow_status_label, "Ukončeno")
+        self.assertEqual(contract.status, DocumentStatus.PENDING)
 
         self.assertEqual(
             self.review_document(contract, self.garant, DocumentStatus.APPROVED.value).status_code,
             200,
         )
-        # Nová brána opravného cyklu vyžaduje schválený závěrečný (FEEDBACK)
-        # dokument — doplníme ho, aby návrat do ENDED odpovídal realitě.
-        self.attach_document(sp, DocumentType.FEEDBACK, status=DocumentStatus.APPROVED)
-        returned = self.transition(
-            self.garant,
-            sp,
-            StudentPracticeWorkflowState.ENDED,
-            reason="Opravné dokumenty schváleny.",
-        )
-
-        self.assertEqual(returned.status_code, 200, returned.data)
         sp.refresh_from_db()
         self.assertEqual(sp.workflow_state, StudentPracticeWorkflowState.ENDED)
-        self.assertEqual(sp.workflow_status_label, "Ukončeno")

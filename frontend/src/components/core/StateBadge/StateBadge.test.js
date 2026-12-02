@@ -20,6 +20,9 @@ describe('StateBadge — mapování stavů (BL-04)', () => {
         expect(getStateLabel('DOCUMENTS_REJECTED')).toBe("Dokumenty zamítnuty");
         expect(getStateLabel('AWAITING_CONTENT_APPROVAL')).toBe("Čeká na schválení obsahu");
         expect(getStateLabel('CANCELLED')).toBe("Stornováno");
+        // R-04: oprava dokumentů se vrací do ENDED / AWAITING_DOCUMENTS.
+        expect(getStateLabel('ENDED')).toBe("Ukončeno");
+        expect(getStateLabel('AWAITING_DOCUMENTS')).toBe("Čeká na schválení dokumentů");
     });
 
     test('neznámý stav padá na UNKNOWN klíč', () => {

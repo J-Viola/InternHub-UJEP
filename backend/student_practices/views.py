@@ -3,6 +3,7 @@ import random
 from datetime import date, timedelta
 
 from django.db import transaction
+from django.db.models import Q
 from django.http import FileResponse
 from django.utils import timezone
 from drf_spectacular.types import OpenApiTypes
@@ -78,6 +79,24 @@ from .serializers import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+# R-04/WP-14: čekající oprava dokumentu = praxe ve stavu „Čeká na schválení
+# dokumentů“ / „Ukončeno“ s některým připojeným dokumentem ve stavu PENDING
+# (doklad čeká na kontrolu garanta). Používá se v seznamech „Nevyřízené“.
+PENDING_REPAIR_STATES = (
+    StudentPracticeWorkflowState.AWAITING_DOCUMENTS,
+    StudentPracticeWorkflowState.ENDED,
+)
+
+
+def _pending_repair_q():
+    """Q pro praxi s čekající opravou dokumentu (PENDING contract/content/feedback)."""
+    return Q(workflow_state__in=PENDING_REPAIR_STATES) & (
+        Q(contract_document__status=DocumentStatus.PENDING)
+        | Q(content_document__status=DocumentStatus.PENDING)
+        | Q(feedback_document__status=DocumentStatus.PENDING)
+    )
 
 
 @extend_schema(tags=["Employer Invitations"])
@@ -204,7 +223,8 @@ class EmployerInvitationApprovalView(APIView):
         summary="List pending student practices (Admin)",
         description=(
             "Returns student practices awaiting a decision — `workflow_state` APPLIED or "
-            "AWAITING_CONTENT_APPROVAL (not `approval_status`). **Permissions: Admin/Staff or teacher/garant**"
+            "AWAITING_CONTENT_APPROVAL, plus AWAITING_DOCUMENTS/ENDED with a PENDING document "
+            "(čekající oprava dokumentu; not `approval_status`). **Permissions: Admin/Staff or teacher/garant**"
         ),
         tags=["Student Practices - Admin"],
     )
@@ -226,16 +246,29 @@ class AdminPracticeListView(generics.ListAPIView):
         user = self.request.user
         # A-L2-04/A-L4-01: „Nevyřízené“ = akční stavy workflow, ne approval_status
         # (ten zůstává PENDING až do CONTRACTED, takže vyřízené řádky nemizely).
-        qs = StudentPractice.objects.filter(
-            workflow_state__in=[
-                StudentPracticeWorkflowState.APPLIED,
-                StudentPracticeWorkflowState.AWAITING_CONTENT_APPROVAL,
-            ],
-            is_cancelled=False,
-        ).select_related(
-            "user",
-            "practice__subject__department",
-            "practice__employer",
+        # R-04/WP-14: navíc čekající oprava dokumentu — AWAITING_DOCUMENTS/ENDED
+        # s dokumentem PENDING musí zůstat vidět jako „čeká na kontrolu“.
+        qs = (
+            StudentPractice.objects.filter(
+                Q(
+                    workflow_state__in=[
+                        StudentPracticeWorkflowState.APPLIED,
+                        StudentPracticeWorkflowState.AWAITING_CONTENT_APPROVAL,
+                    ]
+                )
+                | _pending_repair_q(),
+                is_cancelled=False,
+            )
+            .select_related(
+                "user",
+                "practice__subject__department",
+                "practice__employer",
+                "contract_document",
+                "content_document",
+                "feedback_document",
+            )
+            .distinct()
+            .order_by("student_practice_id")
         )
 
         # Non-admin professors see only applications from their own department
@@ -260,7 +293,8 @@ class ProfessorApplicationsView(generics.ListAPIView):
         summary="Get pending applications for professor",
         description=(
             "Returns student applications awaiting a decision that the logged-in professor "
-            "is authorized to approve — `workflow_state` APPLIED or AWAITING_CONTENT_APPROVAL "
+            "is authorized to approve — `workflow_state` APPLIED or AWAITING_CONTENT_APPROVAL, "
+            "plus AWAITING_DOCUMENTS/ENDED with a PENDING document (čekající oprava dokumentu) "
             "(as department head, subject manager, or teacher). "
             "**Permissions: Professor User**"
         ),
@@ -292,20 +326,29 @@ class ProfessorApplicationsView(generics.ListAPIView):
         filters |= Q(practice__subject_id__in=subject_ids)
 
         return (
-            StudentPractice.objects.filter(
-                filters,
-                workflow_state__in=[
-                    StudentPracticeWorkflowState.APPLIED,
-                    StudentPracticeWorkflowState.AWAITING_CONTENT_APPROVAL,
-                ],
+            StudentPractice.objects.filter(filters)
+            .filter(
+                Q(
+                    workflow_state__in=[
+                        StudentPracticeWorkflowState.APPLIED,
+                        StudentPracticeWorkflowState.AWAITING_CONTENT_APPROVAL,
+                    ]
+                )
+                # R-04/WP-14: čekající oprava dokumentu (PENDING) zůstává vidět
+                # v „Nevyřízených“ i ve stavu AWAITING_DOCUMENTS/ENDED.
+                | _pending_repair_q(),
                 is_cancelled=False,
             )
             .select_related(
                 "user",
                 "practice__subject__department",
                 "practice__employer",
+                "contract_document",
+                "content_document",
+                "feedback_document",
             )
             .distinct()
+            .order_by("student_practice_id")
         )
 
 
@@ -621,10 +664,10 @@ class StudentPracticeUploadDocumentView(APIView):
         was_rejected = previous_status == DocumentStatus.REJECTED
         serializer.is_valid(raise_exception=True)
         serializer.save()
-        # T2c: nový obsah musí znovu projít review. Zamítnutý dokument ale
+        # R-04: nový obsah musí znovu projít review. Zamítnutý dokument ale
         # zůstává REJECTED až do opravy vlastníkem — jinak by jej neoprávněný
         # uploadér „vyčistil" a stav DOCUMENTS_REJECTED by lhal. Reset řeší
-        # služba u vlastníka (spolu s přechodem do review-pending).
+        # služba u vlastníka (spolu s návratem do stavu před zamítnutím).
         if not was_rejected and document.status != DocumentStatus.PENDING:
             document.status = DocumentStatus.PENDING
             document.review_note = ""
@@ -646,10 +689,11 @@ class StudentPracticeUploadDocumentView(APIView):
         # AWAITING_CONTRACT automatický přechod do AWAITING_DOCUMENTS (atomicky + ActionLog).
         if sp and document.document_type == DocumentType.CONTRACT:
             StudentPracticeService.transition_to_awaiting_documents_after_contract_upload(sp, request.user)
-        # C19-B/T2c: nahrazení zamítnutých dokumentů (ze DOCUMENTS_REJECTED)
-        # → explicitní review-pending DOCUMENTS_RESUBMITTED; upload ≠ approval.
+        # R-04: nahrazení zamítnutých dokumentů (ze DOCUMENTS_REJECTED) vrací
+        # praxi do ENDED (závěrečné) / AWAITING_DOCUMENTS (smluvní);
+        # upload nikdy neschvaluje — doklad zůstává PENDING.
         if sp and was_rejected:
-            StudentPracticeService.mark_documents_resubmitted_for_review(sp, request.user, document, was_rejected)
+            StudentPracticeService.mark_documents_repair_uploaded(sp, request.user, document, was_rejected)
 
         return Response(
             {"detail": StudentPracticeMessages.DOCUMENT_UPLOAD_SUCCESS},
@@ -825,7 +869,7 @@ class TransitionStudentPracticeView(APIView):
                     {
                         "error_code": "AXES_INCOMPLETE",
                         "detail": (
-                            "Přechod do CONTRACTED vyžaduje obě nezávislé schvalovací osy " f"(T1/C06-A) — chybí osa: {', '.join(missing)}."
+                            f"Přechod do CONTRACTED vyžaduje obě nezávislé schvalovací osy (T1/C06-A) — chybí osa: {', '.join(missing)}."
                         ),
                     },
                     status=status.HTTP_400_BAD_REQUEST,
@@ -866,7 +910,7 @@ class WithdrawStudentPracticeView(APIView):
     @extend_schema(
         summary="Withdraw a student application",
         description=(
-            "Student stáhne svou žádost o praxi. Povoleno pouze ve stavu APPLIED nebo PRELIMINARY_APPROVED. " "Stav se změní na REJECTED."
+            "Student stáhne svou žádost o praxi. Povoleno pouze ve stavu APPLIED nebo PRELIMINARY_APPROVED. Stav se změní na REJECTED."
         ),
         tags=["Student Practices"],
         responses={200: ListStudentPracticeSerializer},

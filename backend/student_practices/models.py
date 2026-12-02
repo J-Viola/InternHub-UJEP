@@ -60,7 +60,7 @@ class StudentPracticeWorkflowState(enum.Enum):
     AWAITING_CONTENT_APPROVAL = 10  # Čeká na schválení obsahu garnatem u externí praxe
     CONTENT_REJECTED = 11  # Obsah zamítnut garantem, očekává se oprava
     CONTENT_APPROVED = 12  # Obsah externí praxe schválen garantem
-    DOCUMENTS_RESUBMITTED = 13  # Opravené dokumenty nahrány, čeká na review (C19-B/T2c — upload ≠ approval)
+    DOCUMENTS_RESUBMITTED = 13  # Legacy (R-04): už nevzniká — jen dokončení existujících záznamů
 
 
 class EmployerInvitation(models.Model):

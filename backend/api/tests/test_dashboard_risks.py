@@ -96,6 +96,48 @@ class DashboardRiskTests(ExportRF21BTests):
         self.assertEqual(large_result["at_risk_count"], 60)
         self.assertEqual(len(small_queries), len(large_queries))
 
+    def test_pending_document_repair_is_risk_with_review_reason(self):
+        """R-04/WP-14: čekající oprava (PENDING doklad) je riziko „čeká na kontrolu“."""
+        from student_practices.models import DocumentStatus, DocumentType, UploadedDocument
+
+        self.sp_a.workflow_state = StudentPracticeWorkflowState.ENDED
+        self.sp_a.save(update_fields=["workflow_state"])
+        doc = UploadedDocument.objects.create(document_type=DocumentType.FEEDBACK, status=DocumentStatus.PENDING)
+        self.sp_a.feedback_document = doc
+        self.sp_a.save(update_fields=["feedback_document"])
+
+        stats = DashboardService.get_stats_for_user(self._admin())
+        items = [item for item in stats["at_risk_items"] if item["student_practice_id"] == self.sp_a.pk]
+
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["risk_type"], "MISSING_DOCUMENTS")
+        self.assertEqual(items[0]["risk_reason"], "Doklad čeká na kontrolu garanta.")
+        self.assertGreaterEqual(stats["at_risk_count"], 1)
+
+    def test_pending_document_repair_does_not_duplicate_existing_risk(self):
+        """Jedna položka na SP: existující ENDED_NO_CREDIT se PENDING dokladem nezdvojí."""
+        from student_practices.models import DocumentStatus, DocumentType, UploadedDocument
+
+        stale = timezone.now() - timedelta(days=20)
+        self.sp_a.workflow_state = StudentPracticeWorkflowState.ENDED
+        self.sp_a.save(update_fields=["workflow_state"])
+        doc = UploadedDocument.objects.create(document_type=DocumentType.FEEDBACK, status=DocumentStatus.PENDING)
+        self.sp_a.feedback_document = doc
+        self.sp_a.save(update_fields=["feedback_document"])
+        ActionLog.objects.create(
+            object_type="StudentPractice",
+            object_id=self.sp_a.pk,
+            action_type=ActionLogType.STATE_TRANSITION,
+            action_description="STARTED -> ENDED",
+            action_date=stale,
+        )
+
+        stats = DashboardService.get_stats_for_user(self._admin())
+        items = [item for item in stats["at_risk_items"] if item["student_practice_id"] == self.sp_a.pk]
+
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["risk_type"], "ENDED_NO_CREDIT")
+
     @staticmethod
     def _admin():
         from django.contrib.auth import get_user_model

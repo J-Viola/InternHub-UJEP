@@ -135,7 +135,7 @@ def _approve_contract_document_for_confirm(document, student_practice, actor) ->
         lambda: NotificationService.create_notification(
             recipient=student_practice.user,
             verb="DOCUMENT_REVIEWED",
-            message=f"Váš dokument '{document.document_type.name.lower()}' k praxi " f"'{student_practice.practice.title}' byl schválen.",
+            message=f"Váš dokument '{document.document_type.name.lower()}' k praxi '{student_practice.practice.title}' byl schválen.",
             actor=actor,
             target=document,
             notification_type=NotificationType.SUCCESS,
@@ -239,14 +239,19 @@ SP_TRANSITIONS = {
     ],
     StudentPracticeWorkflowState.DOCUMENTS_REJECTED: [
         StudentPracticeWorkflowState.REJECTED,  # T2c: výhradně admin + důvod (guard níže)
-        # C19-B/T2c: přímé hrany AWAITING_DOCUMENTS/ENDED odstraněny —
-        # oprava vede POUZE přes upload → DOCUMENTS_RESUBMITTED → review.
+        # R-04 (BDD UC13 AC-LC-08, UC15 AC-LM-07): návrat po nahrání opravy
+        # (ENDED u závěrečných, AWAITING_DOCUMENTS u smluvních dokumentů) NENÍ
+        # generic hrana — provádí ho výhradně upload služba vlastníka
+        # (mark_documents_repair_uploaded), aby stav nešel přeskočit bez
+        # nového dokumentu. Upload sám nikdy neschvaluje (doklad zůstává PENDING).
     ],
+    # DOCUMENTS_RESUBMITTED už nevzniká (R-04); stav a jeho odchozí hrany
+    # zůstávají, aby šly dokončit záznamy, které v něm už jsou.
     StudentPracticeWorkflowState.DOCUMENTS_RESUBMITTED: [
-        StudentPracticeWorkflowState.AWAITING_DOCUMENTS,  # T2c: review schválilo (střední cyklus)
-        StudentPracticeWorkflowState.ENDED,  # T2c: review schválilo (konečné doklady)
-        StudentPracticeWorkflowState.DOCUMENTS_REJECTED,  # T2c: review zamítlo — smyčka
-        StudentPracticeWorkflowState.REJECTED,  # T2c: výhradně admin + důvod (guard níže)
+        StudentPracticeWorkflowState.AWAITING_DOCUMENTS,  # review schválilo (střední cyklus)
+        StudentPracticeWorkflowState.ENDED,  # review schválilo (konečné doklady)
+        StudentPracticeWorkflowState.DOCUMENTS_REJECTED,  # review zamítlo — smyčka
+        StudentPracticeWorkflowState.REJECTED,  # výhradně admin + důvod (guard níže)
     ],
     StudentPracticeWorkflowState.CONTRACTED: [
         StudentPracticeWorkflowState.STARTED,
@@ -516,7 +521,7 @@ def withdraw_student_practice(sp, actor):
         action_type=ActionLogType.STORNO,
         object_type="StudentPractice",
         object_id=sp.student_practice_id,
-        description=(f"Student stáhl žádost ID {sp.student_practice_id}: " f"{old_state.name if old_state else 'None'} -> REJECTED"),
+        description=(f"Student stáhl žádost ID {sp.student_practice_id}: {old_state.name if old_state else 'None'} -> REJECTED"),
     )
 
     # Notify garant (subject manager)
@@ -552,8 +557,9 @@ def _check_transition_role(actor, from_state, to_state, sp) -> None:
     Validates that the actor has the right role to perform the given transition.
 
     Rules:
-    - StudentUser:     only DOCUMENTS_REJECTED→AWAITING_DOCUMENTS, CONTENT_REJECTED→AWAITING_CONTENT_APPROVAL
-                       — a POUZE na vlastní přihlášce (ownership guard, BE-015)
+    - StudentUser:     jen CONTENT_REJECTED→AWAITING_CONTENT_APPROVAL — a POUZE
+                       na vlastní přihlášce (ownership guard, BE-015). Oprava
+                       dokumentů jde výhradně přes upload (R-04), ne generic hranou.
     - OrganizationUser (employer): only from PRELIMINARY_APPROVED → AWAITING_CONTRACT / CONTRACTED / REJECTED
     - Garant/Professor (VY/VK role): all remaining transitions except
                        PRELIMINARY_APPROVED → AWAITING_CONTRACT (rozhodnutí 6:
@@ -579,9 +585,9 @@ def _check_transition_role(actor, from_state, to_state, sp) -> None:
 
     if isinstance(actor, StudentUser):
         allowed = [
-            # C19-B/T2c: přímé opravné hrany DOCUMENTS_REJECTED → AWAITING_DOCUMENTS/ENDED
-            # ODSTRANĚNY — oprava dokumentů vede výhradně přes upload
-            # (DOCUMENTS_RESUBMITTED) a review rozhoduje o dalším stavu.
+            # R-04: oprava dokumentů vede výhradně přes upload vlastníka
+            # (DOCUMENTS_REJECTED → ENDED/AWAITING_DOCUMENTS), který provádí
+            # upload služba; generic hrana pro studenta neexistuje.
             (StudentPracticeWorkflowState.CONTENT_REJECTED, StudentPracticeWorkflowState.AWAITING_CONTENT_APPROVAL),
         ]
         if (from_state, to_state) not in allowed:
@@ -679,7 +685,7 @@ class StudentPracticeService:
                     NotificationService.create_notification(
                         recipient=student,
                         verb="INVITATION_RECEIVED",
-                        message=f"Dostali jste pozvánku na praxi '{practice.title}' " f"od organizace {practice.employer.company_name}.",
+                        message=f"Dostali jste pozvánku na praxi '{practice.title}' od organizace {practice.employer.company_name}.",
                         actor=user,
                         target=invitation,
                         notification_type=NotificationType.INFO,
@@ -730,7 +736,7 @@ class StudentPracticeService:
         # Only allow initialization from None to APPLIED
         if sp.workflow_state is None:
             if target_state != StudentPracticeWorkflowState.APPLIED:
-                raise ValueError(f"Neinicializovana prihlaska — povolen je pouze prechod do APPLIED, " f"ne do {target_state.name}")
+                raise ValueError(f"Neinicializovana prihlaska — povolen je pouze prechod do APPLIED, ne do {target_state.name}")
             # Finding 4: inicializace existujícího (null-state) záznamu
             # vyžaduje scope (vlastník/rozsah) — cizí aktér → PermissionDenied
             # (403) s nulovou mutací, dřív cokoli zapíšeme.
@@ -803,9 +809,9 @@ class StudentPracticeService:
                         f"(BL-10/Q3-A) — chybí evaluace vztahů: {missing}."
                     )
 
-        # --- C19-B/T2c (finding 5): z DOCUMENTS_RESUBMITTED smí review
-        # posunout JEN se schváleným review dokumentu — žádné předčasné
-        # ENDED/AWAITING_DOCUMENTS bez schválení opraveného dokumentu. ---
+        # --- C19-B/T2c (legacy): z DOCUMENTS_RESUBMITTED smí review posunout
+        # JEN se schváleným review dokumentu — stav už sice nevzniká (R-04),
+        # ale existující záznamy v něm musí jít dokončit. ---
         if sp.workflow_state == StudentPracticeWorkflowState.DOCUMENTS_RESUBMITTED and target_state in (
             StudentPracticeWorkflowState.AWAITING_DOCUMENTS,
             StudentPracticeWorkflowState.ENDED,
@@ -819,7 +825,7 @@ class StudentPracticeService:
             # SCHVÁLEN každý připojený dokument (historický APPROVED stav
             # opraveného dokladu se při re-uploadu resetuje na PENDING, takže
             # staré schválení nemůže uspokojit precondition za opravu).
-            # Upload ≠ approval (C19-B); zbytkové PENDING doklady musí review
+            # Upload ≠ approval; zbytkové PENDING doklady musí review
             # explicitně schválit dřív, než smyčka popojede dál.
             # Do ENDED se jde kvůli závěrečnému (FEEDBACK) dokumentu — ten musí být
             # schválený. Ostatní dokumenty jen nesmí být zamítnuté (kontrakt/content
@@ -1167,7 +1173,7 @@ class StudentPracticeService:
                 NotificationService.create_notification(
                     recipient=org_recipient,
                     verb="ALLOCATION_ORG",
-                    message=(f"Přihláška studenta {student_name} na praxi '{practice_title}' " f"čeká na schválení organizací."),
+                    message=(f"Přihláška studenta {student_name} na praxi '{practice_title}' čeká na schválení organizací."),
                     actor=actor,
                     target=sp,
                     notification_type=NotificationType.INFO,
@@ -1186,7 +1192,7 @@ class StudentPracticeService:
             NotificationService.create_notification(
                 recipient=student,
                 verb="APPLICATION_CONTRACTED",
-                message=f"Vaše přihláška na praxi '{practice_title}' byla plně schválena. " f"Nyní nahrajte požadované dokumenty.",
+                message=f"Vaše přihláška na praxi '{practice_title}' byla plně schválena. Nyní nahrajte požadované dokumenty.",
                 actor=actor,
                 target=sp,
                 notification_type=NotificationType.SUCCESS,
@@ -1425,7 +1431,7 @@ class StudentPracticeService:
             NotificationService.create_notification(
                 recipient=org_contact,
                 verb="APPLICATION_CANCELLED_ORG",
-                message=f"Přihláška studenta {student_name} na praxi '{sp.practice.title}' byla zrušena. " f"Důvod: {reason.strip()}",
+                message=f"Přihláška studenta {student_name} na praxi '{sp.practice.title}' byla zrušena. Důvod: {reason.strip()}",
                 actor=actor,
                 target=sp,
                 notification_type=NotificationType.WARNING,
@@ -1597,8 +1603,7 @@ class StudentPracticeService:
             object_type="StudentPractice",
             object_id=sp.student_practice_id,
             description=(
-                f"Student (aktér #{student.pk}) se znovu přihlásil na praxi ID {practice_id} "
-                f"(nová přihláška ID {sp.student_practice_id})"
+                f"Student (aktér #{student.pk}) se znovu přihlásil na praxi ID {practice_id} (nová přihláška ID {sp.student_practice_id})"
             ),
         )
 
@@ -1803,13 +1808,13 @@ class StudentPracticeService:
         elif (
             student_practice.workflow_state == StudentPracticeWorkflowState.DOCUMENTS_RESUBMITTED and status_val == DocumentStatus.REJECTED
         ):
-            # C19-B/T2c (finding 5): review zamítne opravený (ne-smluvní)
-            # dokument → zpět do DOCUMENTS_RESUBMITTED→DOCUMENTS_REJECTED smyčky.
+            # Legacy (R-04): review zamítne opravu záznamu, který vznikl ještě ve
+            # starém review-pending stavu → zpět do DOCUMENTS_REJECTED smyčky.
             StudentPracticeService._apply_document_rejection_state(student_practice, user, review_note)
 
-        # Rozhodnutí 4B (TC-15-07): schválení opravy v DOCUMENTS_RESUBMITTED
-        # vrací praxi automaticky tam, odkud smyčka přišla — do ENDED
-        # (závěrečná dokumentace), nebo do brány zasmluvnění (smlouva).
+        # Legacy (R-04): schválení opravy záznamu ve DOCUMENTS_RESUBMITTED vrací
+        # praxi tam, odkud smyčka přišla — do ENDED (závěrečná dokumentace), nebo
+        # do brány zasmluvnění (smlouva). Nové opravy už stav 13 nevytvářejí.
         if student_practice.workflow_state == StudentPracticeWorkflowState.DOCUMENTS_RESUBMITTED and status_val == DocumentStatus.APPROVED:
             blocked_reason = StudentPracticeService._apply_resubmitted_document_approval(student_practice, user, document) or blocked_reason
 
@@ -1818,9 +1823,14 @@ class StudentPracticeService:
     @staticmethod
     @transaction.atomic
     def _apply_resubmitted_document_approval(sp, actor, document):
-        """Rozhodnutí 4B: kam se praxe vrátí po schválení opravy dokumentu.
+        """Legacy (R-04): kam se praxe vrátí po schválení opravy dokumentu
+        u záznamu, který ještě vznikl ve stavu DOCUMENTS_RESUBMITTED.
 
-        Větví se podle schváleného dokumentu, ne podle stavu praxe:
+        Nové opravy stav 13 nevytvářejí (upload vrací praxi rovnou do
+        ENDED/AWAITING_DOCUMENTS), takže tato větev slouží jen k dokončení
+        existujících záznamů ve starém mezistavu.
+
+        Větví se podle schváleného dokumentu:
         - CONTRACT: ještě nezasmluvněnou praxi vrátí do AWAITING_DOCUMENTS
           a hned spustí bránu zasmluvnění; u již zasmluvněné praxe jen
           nesmí zůstat viset (se schváleným FEEDBACK → ENDED).
@@ -1872,8 +1882,8 @@ class StudentPracticeService:
     def _apply_document_rejection_state(sp, actor, review_note: str):
         """Kterýkoli dokument REJECTED → DOCUMENTS_REJECTED (s rejection_reason).
 
-        Stavy: AWAITING_DOCUMENTS / ENDED (původní zamítnutí) a
-        DOCUMENTS_RESUBMITTED (C19-B/T2c: review zamítlo opravu → zpět do smyčky).
+        Stavy: AWAITING_DOCUMENTS / ENDED (původní zamítnutí) a legacy
+        DOCUMENTS_RESUBMITTED (R-04: review zamítl opravu starého záznamu).
         """
         if sp.workflow_state not in (
             StudentPracticeWorkflowState.AWAITING_DOCUMENTS,
@@ -1995,18 +2005,23 @@ class StudentPracticeService:
     @staticmethod
     @retry_on_deadlock
     @transaction.atomic
-    def mark_documents_resubmitted_for_review(sp, actor, document, was_rejected):
+    def mark_documents_repair_uploaded(sp, actor, document, was_rejected):
         """
-        C19-B/T2c: po úspěšném nahrání opravených dokumentů ze stavu
-        DOCUMENTS_REJECTED → DOCUMENTS_RESUBMITTED (explicitní review-pending).
+        R-04 (BDD UC13 AC-LC-08, UC15 AC-LM-07): po nahrání opravy zamítnutého
+        dokumentu ve stavu DOCUMENTS_REJECTED se praxe vrací tam, odkud přišla:
 
-        Upload NIKDY neznamená schválení — review (garant/škola) rozhodne
-        o dalším stavu přes transition endpoint; smyčka je neomezená.
+        - závěrečné dokumenty (FEEDBACK/CONTENT) → ``ENDED`` („Ukončeno“),
+        - smluvní dokumenty (CONTRACT) → ``AWAITING_DOCUMENTS``
+          („Čeká na schválení dokumentů“); už zasmluvněnou praxi vrací do
+          ``ENDED`` (oprava po ukončení).
 
-        Finding 2: hrana DOCUMENTS_REJECTED → DOCUMENTS_RESUBMITTED je
-        POUZE čin vlastníka-studenta (T2c „student resubmit") — ověřeno
-        znovu na uzamčeném SP; ostatní oprávnění uploadéři (organizace,
-        pedagog) doklad nahrají, ale stav se neposune.
+        Upload NIKDY neznamená schválení — dokument se resetuje na ``PENDING``
+        a garant ho rozhoduje stejně jako při prvním nahrání (schválení/zamítnutí
+        přes review dokumentu). Smyčka je neomezená.
+
+        Přechod provádí POUZE vlastník-student (T2c „student resubmit“) —
+        ostatní oprávnění uploadéři (organizace, pedagog) doklad nahrají,
+        ale stav se neposune.
         """
         sp = lock_student_practice(sp.pk)
         # UploadedDocument nemá `student_practice_id` (vazba je property nad
@@ -2022,8 +2037,8 @@ class StudentPracticeService:
             return sp
 
         # Ownership guard: jen vlastník SP (StudentUser, sp.user == actor)
-        # smí vrátit dokument do review a přepnout stav do review-pending;
-        # cizí/neroli aktér → žádná mutace.
+        # smí vrátit dokument do review a posunout stav; cizí/neroli aktér
+        # → žádná mutace.
         if not (isinstance(actor, StudentUser) and sp.user_id == actor.pk):
             # MINOR (round 3): jen necitlivý výsledek/role + opaque ID —
             # žádný e-mail ani repr objektu do logu.
@@ -2043,8 +2058,19 @@ class StudentPracticeService:
         if sp.workflow_state != StudentPracticeWorkflowState.DOCUMENTS_REJECTED:
             return sp
 
+        # Cílový stav podle typu dokumentu a podle toho, odkud se do
+        # DOCUMENTS_REJECTED přišlo. Invariant approval_status: APPROVED se
+        # nastavuje až přechodem do CONTRACTED a zůstává — zasmluvněná praxe
+        # tedy nemohla být v AWAITING_DOCUMENTS, dokument se zamítal už
+        # v ENDED (oprava po ukončení) → vrací se do ENDED.
+        already_contracted = sp.approval_status == ApprovalStatus.APPROVED
+        if document.document_type == DocumentType.CONTRACT and not already_contracted:
+            target_state = StudentPracticeWorkflowState.AWAITING_DOCUMENTS
+        else:
+            target_state = StudentPracticeWorkflowState.ENDED
+
         old_state = sp.workflow_state
-        sp.workflow_state = StudentPracticeWorkflowState.DOCUMENTS_RESUBMITTED
+        sp.workflow_state = target_state
         sp.save()
 
         ActionLogService.log(
@@ -2053,25 +2079,16 @@ class StudentPracticeService:
             object_type="StudentPractice",
             object_id=sp.student_practice_id,
             description=(
-                f"Nahrazení zamítnutých dokumentů — čeká na review: "
-                f"{old_state.name} -> {StudentPracticeWorkflowState.DOCUMENTS_RESUBMITTED.name}"
+                f"Nahrání opravy dokumentů — praxe vrácena do stavu před zamítnutím: "
+                f"{old_state.name} -> {target_state.name} "
+                f"(doklad zůstává PENDING, rozhoduje garant)"
             ),
         )
 
-        # in-app: garanti/přiřazený vyučující = rozhodovatelé review
-        recipients = NotificationService.resolve_garant_recipients(sp)
-        student_name = sp.user.full_name if sp.user else ""
-        practice_title = sp.practice.title if sp.practice else "N/A"
-        for recipient in recipients:
-            NotificationService.create_notification(
-                recipient=recipient,
-                verb="DOCUMENTS_RESUBMITTED",
-                message=(f"Student {student_name} nahradil zamítnuté dokumenty k praxi '{practice_title}' a čeká na review."),
-                actor=actor,
-                target=sp,
-                notification_type=NotificationType.INFO,
-                send_email=False,
-            )
+        # Notifikace garantovi po nahrání opravy zůstává z upload view (WP-2):
+        # e-mail (EmailService.notify_professors_document_upload) i in-app
+        # DOCUMENT_UPLOADED (NotificationService.notify_garant_document_uploaded).
+        # Zde se už žádná duplicitní notifikace nevytváří.
         return sp
 
 

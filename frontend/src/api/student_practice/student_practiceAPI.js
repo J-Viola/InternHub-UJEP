@@ -12,6 +12,8 @@ export const APPROVE_TARGETS = {
 };
 // H-04/R-08: zamítnutí zasmluvněné (CONTRACTED) nebo ukončené (ENDED)
 // praxe se v UI nenabízí — backend by ho stejně odmítl.
+// R-04: DOCUMENTS_RESUBMITTED už nevzniká; klíč zůstává pro dokončení
+// existujících záznamů ve starém mezistavu (terminální zamítnutí = admin).
 export const REJECT_TARGETS = {
     APPLIED: 2, // REJECTED
     PRELIMINARY_APPROVED: 2,

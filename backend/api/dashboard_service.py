@@ -5,7 +5,7 @@ from django.db.models.functions import Coalesce
 from django.utils import timezone
 
 from api.models import SystemSettings
-from student_practices.models import StudentPractice, StudentPracticeWorkflowState
+from student_practices.models import DocumentStatus, StudentPractice, StudentPracticeWorkflowState
 
 
 class DashboardService:
@@ -157,6 +157,41 @@ class DashboardService:
                         "risk_reason": risk_reason,
                     }
                 )
+        # R-04/WP-14: čekající oprava dokumentu — praxe v AWAITING_DOCUMENTS/ENDED
+        # s připojeným dokumentem ve stavu PENDING musí být vidět jako riziko
+        # („čeká na kontrolu garanta“). Jedna položka na SP: co už je v rizicích
+        # z pravidel výše, se sem znovu nepřidává.
+        risky_ids = list(risk_qs.values_list("student_practice_id", flat=True))
+        pending_review_qs = (
+            qs.filter(
+                workflow_state__in=[
+                    StudentPracticeWorkflowState.AWAITING_DOCUMENTS.value,
+                    StudentPracticeWorkflowState.ENDED.value,
+                ]
+            )
+            .filter(
+                Q(contract_document__status=DocumentStatus.PENDING)
+                | Q(content_document__status=DocumentStatus.PENDING)
+                | Q(feedback_document__status=DocumentStatus.PENDING)
+            )
+            .exclude(student_practice_id__in=risky_ids)
+            .select_related("user", "practice", "practice__employer")
+            .order_by("student_practice_id")
+        )
+        at_risk_count += pending_review_qs.count()
+        for sp in pending_review_qs[:50]:
+            risk_items.append(
+                {
+                    "student_practice_id": sp.student_practice_id,
+                    "student_name": sp.user.full_name if sp.user else "N/A",
+                    "practice_title": sp.practice.title if sp.practice else "N/A",
+                    "employer_name": sp.practice.employer.company_name if sp.practice and sp.practice.employer else "N/A",
+                    "workflow_state": sp.workflow_state.name if sp.workflow_state else "UNKNOWN",
+                    "risk_type": "MISSING_DOCUMENTS",
+                    "risk_reason": "Doklad čeká na kontrolu garanta.",
+                }
+            )
+
         at_risk_list = risk_items
 
         return {

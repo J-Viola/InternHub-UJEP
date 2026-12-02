@@ -157,14 +157,16 @@ class DocumentTransitionTests(TestCase):
 
 
 class ManualCycleEdgeTests(TestCase):
-    """BL-06 oracle update (C19-B/T2c; expected regressions #6–#8).
+    """BL-06 oracle update (R-04; BDD UC13 AC-LC-08, UC15 AC-LM-07).
 
-    Korektní oracle opravné smyčky (T2c, reference:
-    test_bl03_workflow.py::Bl03RepairLoopTests):
+    Korektní oracle opravné smyčky:
     - DOCUMENTS_REJECTED → ven vede JEN terminální REJECTED (admin + důvod);
-      přímé DOCUMENTS_REJECTED → ENDED NEEXISTUJE;
-    - oprava = OWNER upload → 201 + DOCUMENTS_RESUBMITTED (review-pending;
-      upload ≠ approval) → review schválí (postup) nebo zamítne (zpět DR);
+      přímé DOCUMENTS_REJECTED → ENDED NEEXISTUJE (generic hrana);
+    - oprava = OWNER upload → ENDED (závěrečné / již zasmluvněná praxe)
+      nebo AWAITING_DOCUMENTS (smluvní dokument); upload ≠ approval,
+      doklad zůstává PENDING a review (schválení/zamítnutí) rozhoduje dál;
+    - mezistav DOCUMENTS_RESUBMITTED už nevzniká; jeho hrany zůstávají pro
+      dokončení existujících záznamů;
     - terminální REJECTED z opravného cyklu = výhradně admin + důvod.
     """
 
@@ -281,12 +283,12 @@ class ManualCycleEdgeTests(TestCase):
         )
 
     def test_student_can_transition_documents_rejected_to_ended(self):
-        """T2c: přímý studentův přechod DR → ENDED je zakázán; oprava vede
-        přes owner upload → DOCUMENTS_RESUBMITTED → review rozhoduje."""
+        """R-04: přímý studentův přechod DR → ENDED je zakázán; oprava vede
+        přes owner upload → ENDED (závěrečné / už zasmluvněná praxe)."""
         from rest_framework.exceptions import PermissionDenied
 
         sp = self._sp(StudentPracticeWorkflowState.DOCUMENTS_REJECTED)
-        # Rozhodnutí 4B: smyčka po ukončení se pozná podle approval_status.
+        # Oprava po ukončení: praxe už byla zasmluvněná.
         StudentPractice.objects.filter(pk=sp.pk).update(approval_status=ApprovalStatus.APPROVED)
         sp.refresh_from_db()
         doc = self._attach_doc(sp)
@@ -297,21 +299,15 @@ class ManualCycleEdgeTests(TestCase):
         sp.refresh_from_db()
         self.assertEqual(sp.workflow_state, StudentPracticeWorkflowState.DOCUMENTS_REJECTED)
 
-        # 2) kolo 1: owner upload → 201 + review-pending (upload ≠ approval)
+        # 2) kolo 1: owner upload → 201 + ENDED; doklad zůstává PENDING
         response = self._upload(doc)
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
         sp.refresh_from_db()
         doc.refresh_from_db()
-        self.assertEqual(sp.workflow_state, StudentPracticeWorkflowState.DOCUMENTS_RESUBMITTED)
+        self.assertEqual(sp.workflow_state, StudentPracticeWorkflowState.ENDED)
         self.assertEqual(doc.status, DocumentStatus.PENDING)
 
-        # 3) předčasný postup bez review opraveného dokladu → 400, stav beze změny
-        with self.assertRaises(ValueError):
-            self._transition(self.professor, sp, StudentPracticeWorkflowState.ENDED)
-        sp.refresh_from_db()
-        self.assertEqual(sp.workflow_state, StudentPracticeWorkflowState.DOCUMENTS_RESUBMITTED)
-
-        # 4) Rejection is recorded by document review, not by a generic state transition.
+        # 3) Rejection is recorded by document review, not by a generic state transition.
         self.client.force_authenticate(user=self.professor)
         reviewed = self.client.patch(
             f"/api/student-practices/review-document/{doc.document_id}",
@@ -324,10 +320,10 @@ class ManualCycleEdgeTests(TestCase):
         self.assertEqual(sp.workflow_state, StudentPracticeWorkflowState.DOCUMENTS_REJECTED)
         self.assertEqual(doc.status, DocumentStatus.REJECTED)
 
-        # 5) kolo 2: owner upload → DOCUMENTS_RESUBMITTED; review SCHVÁLÍ doklad → postup
+        # 4) kolo 2: owner upload → ENDED; review SCHVÁLÍ doklad → stav zůstává ENDED
         self.assertEqual(self._upload(doc).status_code, status.HTTP_201_CREATED)
         sp.refresh_from_db()
-        self.assertEqual(sp.workflow_state, StudentPracticeWorkflowState.DOCUMENTS_RESUBMITTED)
+        self.assertEqual(sp.workflow_state, StudentPracticeWorkflowState.ENDED)
         self.client.force_authenticate(user=self.professor)
         reviewed = self.client.patch(
             f"/api/student-practices/review-document/{doc.document_id}",
@@ -335,12 +331,6 @@ class ManualCycleEdgeTests(TestCase):
             format="json",
         )
         self.assertEqual(reviewed.status_code, status.HTTP_200_OK)
-        # Brána do ENDED vyžaduje schválenou závěrečnou dokumentaci; tento scénář
-        # opravuje smlouvu, takže závěrečný doklad doplníme až před přechodem.
-        feedback = UploadedDocument.objects.create(document_type=DocumentType.FEEDBACK, status=DocumentStatus.APPROVED)
-        sp.feedback_document = feedback
-        sp.save(update_fields=["feedback_document"])
-        self._transition(self.professor, sp, StudentPracticeWorkflowState.ENDED)
         sp.refresh_from_db()
         self.assertEqual(sp.workflow_state, StudentPracticeWorkflowState.ENDED)
 

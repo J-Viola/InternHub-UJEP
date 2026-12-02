@@ -44,8 +44,9 @@ export function canResolveCancellation(user) {
 }
 
 /**
- * Kdo smí rozhodnout o review-pending stavu DOCUMENTS_RESUBMITTED (C19-B/T2c):
+ * Kdo smí rozhodnout o review-pending stavu DOCUMENTS_RESUBMITTED (legacy, R-04):
  * garant/škola (VY/VK) nebo admin — shodné s DocsPanel rolí pro review.
+ * Stav už nevzniká; slouží jen k dokončení existujících záznamů.
  */
 export function canReviewResubmittedDocuments(user) {
     if (!user) return false;

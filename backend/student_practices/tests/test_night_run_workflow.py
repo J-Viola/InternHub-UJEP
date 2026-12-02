@@ -45,7 +45,8 @@ class NightRunWorkflowTests(BL03FixtureMixin, TestCase):
         self.assertEqual(self._upload(rejected).status_code, 201)
         sp.refresh_from_db()
         rejected.refresh_from_db()
-        self.assertEqual(sp.workflow_state, StudentPracticeWorkflowState.DOCUMENTS_RESUBMITTED)
+        # R-04: smluvní dokument → zpět do AWAITING_DOCUMENTS; upload ≠ approval.
+        self.assertEqual(sp.workflow_state, StudentPracticeWorkflowState.AWAITING_DOCUMENTS)
         self.assertEqual(rejected.status, DocumentStatus.PENDING)
         self.assertEqual(rejected.review_note, "")
 
@@ -77,7 +78,9 @@ class NightRunWorkflowTests(BL03FixtureMixin, TestCase):
         self.assertEqual(self._upload(second).status_code, 201)
         sp.refresh_from_db()
         second.refresh_from_db()
-        self.assertEqual(sp.workflow_state, StudentPracticeWorkflowState.DOCUMENTS_RESUBMITTED)
+        # R-04: první oprava (smluvní doklad) vrátila praxi do AWAITING_DOCUMENTS;
+        # druhý doklad se jen resetuje na PENDING, stav se už neposouvá.
+        self.assertEqual(sp.workflow_state, StudentPracticeWorkflowState.AWAITING_DOCUMENTS)
         self.assertEqual(second.status, DocumentStatus.PENDING)
 
     def test_student_cancellation_freezes_transition_confirm_and_review_but_can_be_acknowledged(self):

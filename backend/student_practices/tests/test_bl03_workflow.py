@@ -7,8 +7,9 @@ Pokryté položky zadání:
 3. Completion gate (BE-004, BL-10 Q3) — ENDED→COMPLETED jen se schválenými hodnotícími podklady.
 4. Cancellation request flow (A-12, C03-A + BE-014) — okamžité storno studentem, blok
    nové žádosti do vzetí na vědomí garantem, nevratnost.
-5. Opravná smyčka (C19-B/T2c) — DOCUMENTS_RESUBMITTED review-pending, review
-   rozhoduje, terminální zamítnutí jen admin + důvod, BE-015 deny na nových hranách.
+5. Opravná smyčka (R-04) — upload opravy vrací praxi do ENDED (závěrečné)
+   / AWAITING_DOCUMENTS (smluvní), doklad zůstává PENDING; terminální
+   zamítnutí jen admin + důvod, BE-015 deny na nových hranách.
 6. Auto-close — kapacitní (R-02, počítá schválené přihlášky) i termínový (TIME) cutoff.
 7. Confirm-contract T2b — zdrojové stavy + idempotence stejné osy bez duplicitní notifikace.
 
@@ -742,19 +743,20 @@ class Bl03CancellationRequestTests(BL03FixtureMixin, TestCase):
 
 
 # ===================================================================
-# 5) C19-B / T2c — opravná smyčka dokumentů
+# 5) R-04 — opravná smyčka dokumentů podle BDD (UC13 AC-LC-08, UC15 AC-LM-07)
+#    Mezistav DOCUMENTS_RESUBMITTED už nevzniká; stav a jeho hrany zůstávají
+#    jen pro dokončení existujících záznamů.
 # ===================================================================
 
 
 class Bl03RepairLoopTests(BL03FixtureMixin, TestCase):
-    def _dr_sp(self, practice=None, *, contracted=False):
+    def _dr_sp(self, practice=None, *, contracted=False, doc_type=DocumentType.CONTRACT):
         sp = self.make_sp(self.owner_student, practice=practice, state=StudentPracticeWorkflowState.DOCUMENTS_REJECTED)
         if contracted:
-            # Rozhodnutí 4B: smyčka po ukončení pozná zasmluvněnou praxi podle
-            # approval_status=APPROVED (fixture jinak vytváří PENDING).
+            # Oprava po ukončení: praxe už byla zasmluvněná (approval APPROVED).
             StudentPractice.objects.filter(pk=sp.pk).update(approval_status=ApprovalStatus.APPROVED)
             sp.refresh_from_db()
-        doc = self.make_doc(sp, doc_type=DocumentType.CONTRACT, status=DocumentStatus.REJECTED)
+        doc = self.make_doc(sp, doc_type=doc_type, status=DocumentStatus.REJECTED)
         return sp, doc
 
     def _upload(self, doc, actor=None):
@@ -764,8 +766,15 @@ class Bl03RepairLoopTests(BL03FixtureMixin, TestCase):
             {"document": SimpleUploadedFile("repaired.pdf", b"%PDF-1.4 bl03 repair", content_type="application/pdf")},
         )
 
-    def test_resubmit_upload_enters_review_pending(self):
-        """C19-B: upload opravy → EXPLICITNÍ review-pending; upload ≠ approval."""
+    def _review(self, actor, doc, status, note=None):
+        self.client.force_authenticate(user=actor)
+        payload = {"status": status.value}
+        if note is not None:
+            payload["review_note"] = note
+        return self.client.patch(f"/api/student-practices/review-document/{doc.pk}", payload, format="json")
+
+    def test_contract_correction_upload_returns_to_awaiting_documents(self):
+        """UC13 AC-LC-08: smluvní oprava → AWAITING_DOCUMENTS; upload ≠ approval."""
         sp, doc = self._dr_sp()
         before = self.sp_snapshot(sp)
         self.assertEqual(before["workflow_state"], StudentPracticeWorkflowState.DOCUMENTS_REJECTED)
@@ -774,76 +783,57 @@ class Bl03RepairLoopTests(BL03FixtureMixin, TestCase):
 
         self.assertEqual(response.status_code, 201)
         sp.refresh_from_db()
-        # upload ≠ approval: review-pending, NIKDY přímé ENDED (C19-B)
-        self.assertEqual(sp.workflow_state, StudentPracticeWorkflowState.DOCUMENTS_RESUBMITTED)
+        self.assertEqual(sp.workflow_state, StudentPracticeWorkflowState.AWAITING_DOCUMENTS)
         doc.refresh_from_db()
         self.assertEqual(doc.status, DocumentStatus.PENDING)
 
-    def test_reviewer_approves_final_docs_to_ended(self):
-        sp, doc = self._dr_sp(contracted=True)
+    def test_final_correction_upload_returns_to_ended(self):
+        """UC15 AC-LM-07: závěrečná oprava (po ukončení) → ENDED; doklad PENDING."""
+        sp, doc = self._dr_sp(contracted=True, doc_type=DocumentType.FEEDBACK)
         self.assertEqual(self._upload(doc).status_code, 201)
-        # finding 5: nejdřív review schválí opravený dokument (state13 precondition)
-        self.client.force_authenticate(user=self.garant)
-        reviewed = self.client.patch(
-            f"/api/student-practices/review-document/{doc.pk}",
-            {"status": DocumentStatus.APPROVED.value},
-            format="json",
-        )
-        self.assertEqual(reviewed.status_code, 200)
-        doc.refresh_from_db()
-        self.assertEqual(doc.status, DocumentStatus.APPROVED)
 
-        # Nová brána opravného cyklu vyžaduje schválený FEEDBACK dokument.
-        self.make_doc(sp, doc_type=DocumentType.FEEDBACK, status=DocumentStatus.APPROVED)
-        response = self.transition(self.garant, sp, StudentPracticeWorkflowState.ENDED, reason="review schvaluje")
+        sp.refresh_from_db()
+        doc.refresh_from_db()
+        self.assertEqual(sp.workflow_state, StudentPracticeWorkflowState.ENDED)
+        self.assertEqual(doc.status, DocumentStatus.PENDING)
+
+    def test_garant_approves_contract_correction_to_contracted(self):
+        """Garant schvaluje opravu odtud stejně jako při prvním nahrání."""
+        sp, doc = self._dr_sp()
+        StudentPractice.objects.filter(pk=sp.pk).update(school_approved=True, employer_approved=True)
+        self.assertEqual(self._upload(doc).status_code, 201)
+
+        response = self._review(self.garant, doc, DocumentStatus.APPROVED)
 
         self.assertEqual(response.status_code, 200)
         sp.refresh_from_db()
-        self.assertEqual(sp.workflow_state, StudentPracticeWorkflowState.ENDED)
+        self.assertEqual(sp.workflow_state, StudentPracticeWorkflowState.CONTRACTED)
+        self.assertIsNotNone(sp.contract_received_date)
 
     def test_reviewer_rejects_back_to_documents_rejected(self):
         sp, doc = self._dr_sp()
         self.assertEqual(self._upload(doc).status_code, 201)
 
-        response = self.transition(self.garant, sp, StudentPracticeWorkflowState.DOCUMENTS_REJECTED, reason="review zamita")
+        response = self._review(self.garant, doc, DocumentStatus.REJECTED, "oprava nevyhovuje")
 
         self.assertEqual(response.status_code, 200)
         sp.refresh_from_db()
         self.assertEqual(sp.workflow_state, StudentPracticeWorkflowState.DOCUMENTS_REJECTED)
+        self.assertEqual(sp.rejection_reason, "oprava nevyhovuje")
 
     def test_repair_loop_is_unlimited(self):
-        """Dvě plná kola oprav → review pokaždé rozhodne; smyčka nekončí."""
-        sp, doc = self._dr_sp(contracted=True)
+        """Opakovaná kola oprav: upload → AWAITING_DOCUMENTS, review zamítne → DR."""
+        sp, doc = self._dr_sp()
         for round_no in range(2):
             self.assertEqual(self._upload(doc).status_code, 201)
             sp.refresh_from_db()
-            self.assertEqual(sp.workflow_state, StudentPracticeWorkflowState.DOCUMENTS_RESUBMITTED)
-            # Rejection must come from review: a generic state transition does
-            # not mark the currently pending replacement document rejected.
-            self.client.force_authenticate(user=self.garant)
-            response = self.client.patch(
-                f"/api/student-practices/review-document/{doc.pk}",
-                {"status": DocumentStatus.REJECTED.value, "review_note": f"kolo {round_no}"},
-                format="json",
+            self.assertEqual(sp.workflow_state, StudentPracticeWorkflowState.AWAITING_DOCUMENTS)
+            self.assertEqual(
+                self._review(self.garant, doc, DocumentStatus.REJECTED, f"kolo {round_no}").status_code,
+                200,
             )
-            self.assertEqual(response.status_code, 200)
             sp.refresh_from_db()
             self.assertEqual(sp.workflow_state, StudentPracticeWorkflowState.DOCUMENTS_REJECTED)
-        # třetí kolo končí review souhlasem (finding 5: nejdřív schválit doklad)
-        self.assertEqual(self._upload(doc).status_code, 201)
-        self.client.force_authenticate(user=self.garant)
-        reviewed = self.client.patch(
-            f"/api/student-practices/review-document/{doc.pk}",
-            {"status": DocumentStatus.APPROVED.value},
-            format="json",
-        )
-        self.assertEqual(reviewed.status_code, 200)
-        # Nová brána opravného cyklu vyžaduje schválený FEEDBACK dokument.
-        self.make_doc(sp, doc_type=DocumentType.FEEDBACK, status=DocumentStatus.APPROVED)
-        response = self.transition(self.garant, sp, StudentPracticeWorkflowState.ENDED)
-        self.assertEqual(response.status_code, 200)
-        sp.refresh_from_db()
-        self.assertEqual(sp.workflow_state, StudentPracticeWorkflowState.ENDED)
 
     def test_terminal_rejection_requires_admin_with_reason(self):
         """T2c/R44: terminální REJECTED z opravného cyklu = jen admin + důvod."""
@@ -866,21 +856,24 @@ class Bl03RepairLoopTests(BL03FixtureMixin, TestCase):
         sp.refresh_from_db()
         self.assertEqual(sp.workflow_state, StudentPracticeWorkflowState.REJECTED)
 
-    def test_terminal_rejection_from_review_pending_admin_only(self):
-        sp, doc = self._dr_sp()
+    def test_terminal_rejection_from_repair_state_admin_only(self):
+        """Z opravného stavu (ENDED) smí terminálně zamítnout jen admin (H-04)."""
+        sp, doc = self._dr_sp(contracted=True, doc_type=DocumentType.FEEDBACK)
         self.assertEqual(self._upload(doc).status_code, 201)
+        sp.refresh_from_db()
         before = self.sp_snapshot(sp)
+        self.assertEqual(before["workflow_state"], StudentPracticeWorkflowState.ENDED)
 
         denied = self.transition(self.garant, sp, StudentPracticeWorkflowState.REJECTED, reason="garant není admin")
         self.assertEqual(denied.status_code, 403)
         self.assertEqual(self.sp_snapshot(sp), before)
 
-    def test_foreign_denied_on_review_pending_edges(self):
-        """BE-015: cizí aktér odmítnut na každé nové hraně bez mutace."""
+    def test_foreign_denied_on_repair_edges(self):
+        """BE-015: cizí aktér odmítnut na opravných hranách bez mutace."""
         sp, doc = self._dr_sp()
 
-        # cizí student: generic DR → DOCUMENTS_RESUBMITTED (páry studenta nezná)
-        resp = self.transition(self.foreign_student, sp, StudentPracticeWorkflowState.DOCUMENTS_RESUBMITTED)
+        # cizí student: generic DR → ENDED (hrana neexistuje, opravu dělá jen upload)
+        resp = self.transition(self.foreign_student, sp, StudentPracticeWorkflowState.ENDED)
         self.assertIn(resp.status_code, (400, 403))
         self.assertEqual(self.sp_snapshot(sp)["workflow_state"], StudentPracticeWorkflowState.DOCUMENTS_REJECTED)
 
@@ -890,21 +883,15 @@ class Bl03RepairLoopTests(BL03FixtureMixin, TestCase):
         sp.refresh_from_db()
         self.assertEqual(sp.workflow_state, StudentPracticeWorkflowState.DOCUMENTS_REJECTED)
 
-        # cizí student i vlastník NESMÍ generic přejít DR → ENDED (hrana odstraněna)
-        resp = self.transition(self.foreign_student, sp, StudentPracticeWorkflowState.ENDED)
-        self.assertIn(resp.status_code, (400, 403))
-        sp.refresh_from_db()
-        self.assertEqual(sp.workflow_state, StudentPracticeWorkflowState.DOCUMENTS_REJECTED)
-
-        # review-pending: cizí student i cizí profesor odmítnuti
+        # vlastník opravu nahraje → AWAITING_DOCUMENTS; cizí aktéři dál odmítnuti
         self.assertEqual(self._upload(doc).status_code, 201)
         sp.refresh_from_db()
-        self.assertEqual(sp.workflow_state, StudentPracticeWorkflowState.DOCUMENTS_RESUBMITTED)
+        self.assertEqual(sp.workflow_state, StudentPracticeWorkflowState.AWAITING_DOCUMENTS)
         snapshot = self.sp_snapshot(sp)
-        resp = self.transition(self.foreign_student, sp, StudentPracticeWorkflowState.ENDED)
+        resp = self.transition(self.foreign_student, sp, StudentPracticeWorkflowState.CONTRACTED)
         self.assertIn(resp.status_code, (400, 403))
         self.assertEqual(self.sp_snapshot(sp), snapshot)
-        resp = self.transition(self.foreign_professor, sp, StudentPracticeWorkflowState.ENDED)
+        resp = self.transition(self.foreign_professor, sp, StudentPracticeWorkflowState.CONTRACTED)
         self.assertEqual(resp.status_code, 403)
         self.assertEqual(self.sp_snapshot(sp), snapshot)
 
@@ -912,12 +899,11 @@ class Bl03RepairLoopTests(BL03FixtureMixin, TestCase):
     # Finding 2 — opravný resubmit hrana je POUZE čin vlastníka-studenta
     # ------------------------------------------------------------------
 
-    def test_ordinary_authorized_upload_does_not_trigger_review_pending(self):
+    def test_ordinary_authorized_upload_does_not_move_state(self):
         """Organizace i pedagog smí doklad nahrát (HasDocumentAccess), ale
-        stav DOCUMENTS_REJECTED se NESMÍ posunout — resubmit hrana je jen
-        vlastníka-studenta; žádná garanti notifikace."""
+        stav DOCUMENTS_REJECTED se NESMÍ posunout — opravu posouvá jen
+        vlastník-student."""
         sp, doc = self._dr_sp()
-        notif_before = Notification.objects.count()
 
         # organizace (oprávněný uploadér, NE vlastník)
         self.client.force_authenticate(user=self.org_user)
@@ -928,7 +914,6 @@ class Bl03RepairLoopTests(BL03FixtureMixin, TestCase):
         self.assertEqual(org_upload.status_code, 201)
         sp.refresh_from_db()
         self.assertEqual(sp.workflow_state, StudentPracticeWorkflowState.DOCUMENTS_REJECTED)
-        self.assertEqual(Notification.objects.count(), notif_before)  # žádné garanti „čeká na review"
 
         # pedagog (oprávněný uploadér, NE vlastník)
         self.client.force_authenticate(user=self.garant)
@@ -939,30 +924,24 @@ class Bl03RepairLoopTests(BL03FixtureMixin, TestCase):
         self.assertEqual(prof_upload.status_code, 201)
         sp.refresh_from_db()
         self.assertEqual(sp.workflow_state, StudentPracticeWorkflowState.DOCUMENTS_REJECTED)
-        self.assertEqual(Notification.objects.count(), notif_before)
 
-        # kontrast: vlastník-student → hrana ANO (DOCUMENTS_RESUBMITTED)
+        # kontrast: vlastník-student → stav se posune (AWAITING_DOCUMENTS)
         self.assertEqual(self._upload(doc).status_code, 201)
         sp.refresh_from_db()
-        self.assertEqual(sp.workflow_state, StudentPracticeWorkflowState.DOCUMENTS_RESUBMITTED)
-        self.assertGreater(Notification.objects.count(), notif_before)
+        self.assertEqual(sp.workflow_state, StudentPracticeWorkflowState.AWAITING_DOCUMENTS)
 
     # ------------------------------------------------------------------
-    # Finding 5 — review posun JEN se schváleným opraveným dokumentem
+    # Legacy (R-04) — záznam ve DOCUMENTS_RESUBMITTED musí jít dokončit
     # ------------------------------------------------------------------
 
-    def test_review_transition_requires_approved_feedback_document(self):
-        """Brána opravného cyklu (aktuální): do ENDED/AWAITING_DOCUMENTS se
-        neprojde bez SCHVÁLENÉHO závěrečného (FEEDBACK) dokumentu; ostatní
-        dokumenty jen nesmí být REJECTED.
-
-        Dřívější varianta vyžadovala APPROVED u VŠECH připojených dokumentů;
-        nyní PENDING contract/content postup neblokuje, rozhoduje FEEDBACK.
-        """
-        sp, doc = self._dr_sp(contracted=True)
-        self.assertEqual(self._upload(doc).status_code, 201)
+    def test_legacy_review_pending_transition_requires_approved_feedback_document(self):
+        """Starý záznam ve DOCUMENTS_RESUBMITTED: do ENDED/AWAITING_DOCUMENTS
+        se neprojde bez SCHVÁLENÉHO závěrečného (FEEDBACK) dokumentu; ostatní
+        dokumenty jen nesmí být REJECTED."""
+        sp = self.make_sp(self.owner_student, state=StudentPracticeWorkflowState.DOCUMENTS_RESUBMITTED)
+        StudentPractice.objects.filter(pk=sp.pk).update(approval_status=ApprovalStatus.APPROVED)
         sp.refresh_from_db()
-        self.assertEqual(sp.workflow_state, StudentPracticeWorkflowState.DOCUMENTS_RESUBMITTED)
+        self.make_doc(sp, doc_type=DocumentType.CONTRACT, status=DocumentStatus.PENDING)
 
         # bez schváleného FEEDBACK dokumentu je postup do ENDED zablokovaný
         premature_final = self.transition(self.garant, sp, StudentPracticeWorkflowState.ENDED)
@@ -975,21 +954,6 @@ class Bl03RepairLoopTests(BL03FixtureMixin, TestCase):
         self.assertEqual(premature_mid.status_code, 400)
         sp.refresh_from_db()
         self.assertEqual(sp.workflow_state, StudentPracticeWorkflowState.DOCUMENTS_RESUBMITTED)
-
-        # samotné schválení opraveného CONTRACT nestačí — FEEDBACK stále chybí
-        self.client.force_authenticate(user=self.garant)
-        reviewed = self.client.patch(
-            f"/api/student-practices/review-document/{doc.pk}",
-            {"status": DocumentStatus.APPROVED.value},
-            format="json",
-        )
-        self.assertEqual(reviewed.status_code, 200)
-        doc.refresh_from_db()
-        self.assertEqual(doc.status, DocumentStatus.APPROVED)
-
-        still_blocked = self.transition(self.garant, sp, StudentPracticeWorkflowState.ENDED)
-        self.assertEqual(still_blocked.status_code, 400)
-        self.assertIn("FEEDBACK", still_blocked.data.get("detail", ""))
 
         # se schváleným FEEDBACK dokumentem precondition projde
         self.make_doc(sp, doc_type=DocumentType.FEEDBACK, status=DocumentStatus.APPROVED)
@@ -1004,7 +968,7 @@ class Bl03RepairLoopTests(BL03FixtureMixin, TestCase):
         sp, doc = self._dr_sp()
         self.assertEqual(self._upload(doc).status_code, 201)
         sp.refresh_from_db()
-        self.assertEqual(sp.workflow_state, StudentPracticeWorkflowState.DOCUMENTS_RESUBMITTED)
+        self.assertEqual(sp.workflow_state, StudentPracticeWorkflowState.AWAITING_DOCUMENTS)
 
         self.client.force_authenticate(user=self.garant)
         rejected = self.client.patch(
@@ -1020,31 +984,19 @@ class Bl03RepairLoopTests(BL03FixtureMixin, TestCase):
         self.assertEqual(doc.status, DocumentStatus.REJECTED)
 
     # ------------------------------------------------------------------
-    # Finding 5 residual (round 3) — precondition musí dokázat schválení
-    # PRÁVĚ opravených dokumentů, ne historický APPROVED stav
+    # Legacy (R-04) — precondition musí dokázat schválení PRÁVĚ opravených
+    # dokumentů, ne historický APPROVED stav
     # ------------------------------------------------------------------
 
-    def test_repair_advance_requires_review_of_repaired_document_not_historical(self):
+    def test_legacy_repair_advance_requires_review_of_repaired_document_not_historical(self):
         """Historické APPROVED (contract) NEuspokojí precondition za opravený
         FEEDBACK: PENDING oprava blokuje postup (400, nulová mutace/notifikace);
-        až review schválí opravený doklad, postup projde."""
-        sp = self.make_sp(self.owner_student, state=StudentPracticeWorkflowState.DOCUMENTS_REJECTED)
+        až review schválí opravu, legacy 4B praxi vrátí do ENDED."""
+        sp = self.make_sp(self.owner_student, state=StudentPracticeWorkflowState.DOCUMENTS_RESUBMITTED)
         StudentPractice.objects.filter(pk=sp.pk).update(approval_status=ApprovalStatus.APPROVED)
         sp.refresh_from_db()
         self.make_doc(sp, doc_type=DocumentType.CONTRACT, status=DocumentStatus.APPROVED)  # staré schválení
-        rejected_feedback = self.make_doc(sp, doc_type=DocumentType.FEEDBACK, status=DocumentStatus.REJECTED)
-
-        # owner re-upuje zamítnutý FEEDBACK → reset na PENDING + state 13
-        self.client.force_authenticate(user=self.owner_student)
-        upload = self.client.post(
-            f"/api/student-practices/upload-document/{rejected_feedback.pk}",
-            {"document": SimpleUploadedFile("repaired-feedback.pdf", b"%PDF-1.4 fb", content_type="application/pdf")},
-        )
-        self.assertEqual(upload.status_code, 201)
-        sp.refresh_from_db()
-        self.assertEqual(sp.workflow_state, StudentPracticeWorkflowState.DOCUMENTS_RESUBMITTED)
-        rejected_feedback.refresh_from_db()
-        self.assertEqual(rejected_feedback.status, DocumentStatus.PENDING)
+        repaired_feedback = self.make_doc(sp, doc_type=DocumentType.FEEDBACK, status=DocumentStatus.PENDING)
 
         before = self.sp_snapshot(sp)
         log_before = ActionLog.objects.count()
@@ -1061,52 +1013,27 @@ class Bl03RepairLoopTests(BL03FixtureMixin, TestCase):
         # review schválí opravený FEEDBACK → precondition splněn
         self.client.force_authenticate(user=self.garant)
         reviewed = self.client.patch(
-            f"/api/student-practices/review-document/{rejected_feedback.pk}",
+            f"/api/student-practices/review-document/{repaired_feedback.pk}",
             {"status": DocumentStatus.APPROVED.value},
             format="json",
         )
         self.assertEqual(reviewed.status_code, 200)
 
-        # Rozhodnutí 4B: praxe už byla zasmluvněná a FEEDBACK je schválený →
+        # Legacy 4B: praxe už byla zasmluvněná a FEEDBACK je schválený →
         # review sám vrátí praxi do ENDED (bez ručního přechodu).
         sp.refresh_from_db()
         self.assertEqual(sp.workflow_state, StudentPracticeWorkflowState.ENDED)
 
-    def test_repair_advance_requires_approved_feedback_document(self):
-        """Více opravených dokumentů: nová brána vyžaduje schválený FEEDBACK,
-        ostatní dokumenty jen nesmí být REJECTED.
-
-        PENDING contract/content tedy postup do ENDED neblokuje (dřívější
-        varianta vyžadovala APPROVED u všech); bez FEEDBACK dokumentu se ale
-        do ENDED neprojde.
-        """
-        sp = self.make_sp(self.owner_student, state=StudentPracticeWorkflowState.DOCUMENTS_REJECTED)
+    def test_legacy_repair_advance_requires_approved_feedback_document(self):
+        """Legacy záznam: PENDING contract/content postup do ENDED neblokuje
+        (dřívější varianta vyžadovala APPROVED u všech); bez FEEDBACK dokumentu
+        se ale do ENDED neprojde."""
+        sp = self.make_sp(self.owner_student, state=StudentPracticeWorkflowState.DOCUMENTS_RESUBMITTED)
         StudentPractice.objects.filter(pk=sp.pk).update(approval_status=ApprovalStatus.APPROVED)
         sp.refresh_from_db()
-        contract = self.make_doc(sp, doc_type=DocumentType.CONTRACT, status=DocumentStatus.REJECTED)
-        content = self.make_doc(sp, doc_type=DocumentType.CONTENT, status=DocumentStatus.REJECTED)
+        self.make_doc(sp, doc_type=DocumentType.CONTRACT, status=DocumentStatus.PENDING)
+        self.make_doc(sp, doc_type=DocumentType.CONTENT, status=DocumentStatus.PENDING)
 
-        self.client.force_authenticate(user=self.owner_student)
-        for doc in (contract, content):
-            upload = self.client.post(
-                f"/api/student-practices/upload-document/{doc.pk}",
-                {
-                    "document": SimpleUploadedFile(f"repaired-{doc.document_id}.pdf", b"%PDF-1.4 repaired", content_type="application/pdf"),
-                },
-            )
-            self.assertEqual(upload.status_code, 201)
-        sp.refresh_from_db()
-        self.assertEqual(sp.workflow_state, StudentPracticeWorkflowState.DOCUMENTS_RESUBMITTED)
-
-        # review schválí jen CONTRACT → CONTENT zůstává PENDING, ale bez
-        # schváleného FEEDBACK dokumentu postup stále neprojde.
-        self.client.force_authenticate(user=self.garant)
-        reviewed = self.client.patch(
-            f"/api/student-practices/review-document/{contract.pk}",
-            {"status": DocumentStatus.APPROVED.value},
-            format="json",
-        )
-        self.assertEqual(reviewed.status_code, 200)
         before = self.sp_snapshot(sp)
         premature = self.transition(self.garant, sp, StudentPracticeWorkflowState.ENDED)
         self.assertEqual(premature.status_code, 400)

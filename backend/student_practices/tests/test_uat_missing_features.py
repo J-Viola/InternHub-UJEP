@@ -339,7 +339,8 @@ class PreliminaryApprovalRoleTests(UATMissingFeaturesMixin, TestCase):
 
 
 class RepairLoopApprovalTests(UATMissingFeaturesMixin, TestCase):
-    """Rozhodnutí 4B: schválení opravy v DOCUMENTS_RESUBMITTED automaticky postoupí."""
+    """Legacy (R-04): dokončení záznamů, které ještě vznikly ve stavu
+    DOCUMENTS_RESUBMITTED — schválení opravy je automaticky posune dál."""
 
     def test_feedback_approval_after_end_returns_to_ended(self):
         sp = self.make_sp(

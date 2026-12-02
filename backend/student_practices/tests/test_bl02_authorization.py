@@ -700,9 +700,8 @@ class RepairTransitionAuthorizationTests(BL02FixtureMixin, TestCase):
         self.assertEqual(after["workflow_state"], StudentPracticeWorkflowState.CONTENT_REJECTED)
 
     def test_owner_student_repairs_documents_rejected(self):
-        """C19-B/T2c (BL-03 supersede): vlastník opravuje přes UPLOAD —
-        stav DOCUMENTS_RESUBMITTED (review-pending), NE přímý přechod
-        do ENDED (hrana odstraněna; upload ≠ approval)."""
+        """R-04: vlastník opravuje přes UPLOAD — smluvní dokument vrací praxi
+        do AWAITING_DOCUMENTS (upload ≠ approval, dokument zůstává PENDING)."""
         sp = self.make_sp(self.student_owner, state=StudentPracticeWorkflowState.DOCUMENTS_REJECTED)
         doc = UploadedDocument.objects.create(document_type=DocumentType.CONTRACT, status=DocumentStatus.REJECTED)
         sp.contract_document = doc
@@ -716,7 +715,7 @@ class RepairTransitionAuthorizationTests(BL02FixtureMixin, TestCase):
 
         self.assertEqual(response.status_code, 201)
         sp.refresh_from_db()
-        self.assertEqual(sp.workflow_state, StudentPracticeWorkflowState.DOCUMENTS_RESUBMITTED)
+        self.assertEqual(sp.workflow_state, StudentPracticeWorkflowState.AWAITING_DOCUMENTS)
         doc.refresh_from_db()
         self.assertEqual(doc.status, DocumentStatus.PENDING)  # čeká na review
 
