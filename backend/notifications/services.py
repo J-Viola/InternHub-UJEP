@@ -117,7 +117,7 @@ class EmailService:
             return  # Only notify on final statuses
 
         subject = f"Stav Vaší nabídky praxe: {status_text.capitalize()}"
-        message = f"Dobrý den,\n\n" f"Vaše nabídka praxe '{practice.title}' byla školou {status_text}.\n\n" f"Tým InternHub"
+        message = f"Dobrý den,\n\nVaše nabídka praxe '{practice.title}' byla školou {status_text}.\n\nTým InternHub"
         EmailService._send_email(subject, message, [org_contact.email])
 
     @staticmethod
@@ -284,7 +284,7 @@ class EmailService:
             return
 
         subject = f"Stav Vašeho profilu organizace: {status_text.capitalize()}"
-        message = f"Dobrý den,\n\n" f"Váš profil organizace '{employer_profile.company_name}' byl administrátorem {status_text}.\n"
+        message = f"Dobrý den,\n\nVáš profil organizace '{employer_profile.company_name}' byl administrátorem {status_text}.\n"
 
         if status == ApprovalStatus.APPROVED:
             message += "Nyní můžete začít vkládat nabídky praxí do systému.\n"
@@ -867,7 +867,7 @@ class NotificationService:
         student = student_practice.user
         practice_title = practice.title if practice else "N/A"
         student_name = student.full_name if student else "N/A"
-        message = f"Na praxi '{practice_title}' se přihlásil nový student {student_name}.\n" f"Žádost najdete v systému InternHub."
+        message = f"Na praxi '{practice_title}' se přihlásil nový student {student_name}.\nŽádost najdete v systému InternHub."
         for recipient in recipients:
             NotificationService.create_notification(
                 recipient=recipient,
@@ -938,7 +938,7 @@ class NotificationService:
         student = student_practice.user
         practice_title = practice.title if practice else "N/A"
         student_name = student.full_name if student else "N/A"
-        message = f"Student {student_name} zrušil svou přihlášku na praxi '{practice_title}'.\n" f"Detaily najdete v systému InternHub."
+        message = f"Student {student_name} zrušil svou přihlášku na praxi '{practice_title}'.\nDetaily najdete v systému InternHub."
         for recipient in recipients:
             NotificationService.create_notification(
                 recipient=recipient,
@@ -964,7 +964,7 @@ class NotificationService:
         student = student_practice.user
         practice_title = practice.title if practice else "N/A"
         student_name = student.full_name if student else "N/A"
-        message = f"Mentor odeslal evaluaci k praxi '{practice_title}' studenta {student_name}.\n" f"Hodnocení najdete v systému InternHub."
+        message = f"Mentor odeslal evaluaci k praxi '{practice_title}' studenta {student_name}.\nHodnocení najdete v systému InternHub."
         for recipient in recipients:
             NotificationService.create_notification(
                 recipient=recipient,
@@ -995,7 +995,7 @@ class NotificationService:
         student = student_practice.user
         practice_title = practice.title or "N/A"
         student_name = student.full_name if student else "N/A"
-        message = f"Praxe '{practice_title}' byla alokována studentovi {student_name} " f"a přešla do stavu 'Zasmluvněno'."
+        message = f"Praxe '{practice_title}' byla alokována studentovi {student_name} a přešla do stavu 'Zasmluvněno'."
         NotificationService.create_notification(
             recipient=contact_user,
             verb="ALLOCATION_ORG",
@@ -1091,7 +1091,7 @@ class NotificationService:
             return
         company_name = profile.company_name or organization_user.email
         ico = profile.ico or ""
-        message = f"Do systému se zaregistrovala nová organizace {company_name} (IČO: {ico}).\n" f"Profil čeká na schválení."
+        message = f"Do systému se zaregistrovala nová organizace {company_name} (IČO: {ico}).\nProfil čeká na schválení."
         for recipient in NotificationService._all_garant_praxe():
             NotificationService.create_notification(
                 recipient=recipient,
@@ -1113,9 +1113,7 @@ class NotificationService:
         """
         company_name = employer_profile.company_name or ""
         ico = employer_profile.ico or ""
-        message = (
-            f"Organizace {company_name} (IČO: {ico}) byla zaregistrována s ručně " f"zadanými údaji. Prosím zkontrolujte správnost údajů."
-        )
+        message = f"Organizace {company_name} (IČO: {ico}) byla zaregistrována s ručně zadanými údaji. Prosím zkontrolujte správnost údajů."
         for recipient in NotificationService._all_garant_praxe():
             NotificationService.create_notification(
                 recipient=recipient,

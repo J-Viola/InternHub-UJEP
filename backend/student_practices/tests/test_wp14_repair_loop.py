@@ -274,13 +274,9 @@ class PendingRepairListsTests(BL03FixtureMixin, TestCase):
         return {item["student_practice_id"] for item in items}
 
     def _assert_pending_repair_visible(self, url, actor):
-        awaiting_pending = self._sp_with_doc(
-            StudentPracticeWorkflowState.AWAITING_DOCUMENTS, DocumentType.CONTRACT, DocumentStatus.PENDING
-        )
+        awaiting_pending = self._sp_with_doc(StudentPracticeWorkflowState.AWAITING_DOCUMENTS, DocumentType.CONTRACT, DocumentStatus.PENDING)
         ended_pending = self._sp_with_doc(StudentPracticeWorkflowState.ENDED, DocumentType.FEEDBACK, DocumentStatus.PENDING)
-        awaiting_clean = self._sp_with_doc(
-            StudentPracticeWorkflowState.AWAITING_DOCUMENTS, DocumentType.CONTRACT, DocumentStatus.APPROVED
-        )
+        awaiting_clean = self._sp_with_doc(StudentPracticeWorkflowState.AWAITING_DOCUMENTS, DocumentType.CONTRACT, DocumentStatus.APPROVED)
         ended_clean = self._sp_with_doc(StudentPracticeWorkflowState.ENDED, DocumentType.FEEDBACK, DocumentStatus.APPROVED)
         cancelled_pending = self._sp_with_doc(
             StudentPracticeWorkflowState.ENDED,
