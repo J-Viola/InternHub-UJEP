@@ -10,6 +10,7 @@ from .views import (
     EmployerInvitationApprovalView,
     EmployerInvitationViewSet,
     EvaluationViewSet,
+    ExternalEvaluationView,
     OrganizationApplicationsView,
     ProfessorApplicationsView,
     ReapplyToPracticeView,
@@ -66,6 +67,12 @@ urlpatterns = [
         "organization-applications/",
         OrganizationApplicationsView.as_view(),
         name="organization-applications",
+    ),
+    # R-10/WP-15: veřejný odkaz z e-mailu (bez přihlášení).
+    path(
+        "external-evaluation/<str:token>/",
+        ExternalEvaluationView.as_view(),
+        name="external-evaluation",
     ),
     path(
         "<int:student_practice_id>",

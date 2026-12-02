@@ -359,6 +359,9 @@ class StudentPracticeCardSerializer(serializers.ModelSerializer):
     image_base64 = serializers.CharField(source="practice.image_base64", read_only=True)
     student_practice_documents = serializers.SerializerMethodField()
     can_approve = serializers.SerializerMethodField()
+    # R-10/WP-15: karta musí ukázat, že praxi hodnotil externí mentor
+    # (bez účtu), proto read-only přehled evaluace.
+    evaluation = serializers.SerializerMethodField()
     # Additive (BL-04): storno studentem (A-12) + externí
     # praxe (zdrojový stav confirm-contract T2b) pro FE.
     cancellation_requested_at = serializers.DateTimeField(read_only=True, allow_null=True)
@@ -397,7 +400,26 @@ class StudentPracticeCardSerializer(serializers.ModelSerializer):
             "cancellation_requested_at",
             "cancellation_resolved_at",
             "is_external",
+            "evaluation",
         ]
+
+    def get_evaluation(self, obj):
+        evaluation = getattr(obj, "evaluation", None)
+        if evaluation is None:
+            return None
+        pdf_url = None
+        if evaluation.pdf_file:
+            pdf_url = evaluation.pdf_file.url
+            request = self.context.get("request")
+            if request is not None:
+                pdf_url = request.build_absolute_uri(pdf_url)
+        return {
+            "evaluation_id": evaluation.evaluation_id,
+            "evaluated_by_name": evaluation.evaluated_by.full_name if evaluation.evaluated_by else None,
+            "external_evaluator_name": evaluation.external_evaluator_name,
+            "evaluated_at": evaluation.evaluated_at.isoformat() if evaluation.evaluated_at else None,
+            "pdf_file": pdf_url,
+        }
 
     def get_can_approve(self, obj):
         from .utils import can_approve_practice
@@ -534,9 +556,17 @@ class EvaluationSerializer(serializers.ModelSerializer):
             "pdf_protokol",
             "evaluated_by",
             "evaluated_by_name",
+            "external_evaluator_name",
             "evaluated_at",
         ]
-        read_only_fields = ["evaluation_id", "evaluated_by", "evaluated_by_name", "evaluated_at", "pdf_protokol"]
+        read_only_fields = [
+            "evaluation_id",
+            "evaluated_by",
+            "evaluated_by_name",
+            "external_evaluator_name",
+            "evaluated_at",
+            "pdf_protokol",
+        ]
 
     def validate_student_practice_id(self, value):
         # BLOCKER-2: relace je neměnná — update nesmí převalidovat evaluaci
@@ -580,3 +610,46 @@ class EvaluationSerializer(serializers.ModelSerializer):
         if not (1 <= val <= 5):
             raise serializers.ValidationError("Hodnocení musí být v rozmezí 1 až 5.")
         return val
+
+
+class ExternalEvaluationDataSerializer(serializers.Serializer):
+    """R-10/WP-15: veřejný GET vrací jen bezpečná data pro hodnoticí formulář."""
+
+    practice_title = serializers.CharField()
+    student_name = serializers.CharField()
+    employer_name = serializers.CharField()
+    contact_name = serializers.CharField()
+    start_date = FormattedDateField(allow_null=True)
+    end_date = FormattedDateField(allow_null=True)
+    hours_completed = serializers.IntegerField(allow_null=True)
+
+
+class ExternalEvaluationSubmitSerializer(serializers.ModelSerializer):
+    """R-10/WP-15: veřejné POST — stejná pravidla jako hodnocení mentorem.
+
+    Hodnotitel nemá účet: ``evaluated_by`` se nenastavuje a jméno nese
+    ``external_evaluator_name``. PDF hodnoticího archu je povinné a jen PDF.
+    """
+
+    expertise_rating = serializers.IntegerField(min_value=1, max_value=5)
+    communication_rating = serializers.IntegerField(min_value=1, max_value=5)
+    initiative_rating = serializers.IntegerField(min_value=1, max_value=5)
+    hours_completed = serializers.IntegerField(required=False, allow_null=True, min_value=0)
+    pdf_file = serializers.FileField(
+        required=True,
+        validators=[FileExtensionValidator(allowed_extensions=["pdf"], message="Povolený formát je pouze PDF")],
+    )
+
+    class Meta:
+        model = Evaluation
+        fields = [
+            "expertise_rating",
+            "expertise_comment",
+            "communication_rating",
+            "communication_comment",
+            "initiative_rating",
+            "initiative_comment",
+            "overall_comment",
+            "hours_completed",
+            "pdf_file",
+        ]

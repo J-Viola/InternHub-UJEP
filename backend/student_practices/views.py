@@ -2,7 +2,7 @@ import logging
 import random
 from datetime import date, timedelta
 
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.db.models import Q
 from django.http import FileResponse
 from django.utils import timezone
@@ -18,14 +18,20 @@ from rest_framework import generics, serializers, status
 from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 from rest_framework.generics import get_object_or_404
 from rest_framework.parsers import FormParser, MultiPartParser
-from rest_framework.permissions import IsAuthenticated
+from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from rest_framework.viewsets import ModelViewSet
 
 from api.views import StandardResultsSetPagination
 from practices.models import Practice
-from student_practices.locking import lock_document, retry_on_deadlock
+from student_practices.external_evaluation import (
+    ALREADY_EVALUATED_DETAIL,
+    ExternalEvaluationError,
+    external_evaluator_contact,
+    resolve_external_evaluation,
+)
+from student_practices.locking import lock_document, lock_student_practice, retry_on_deadlock
 from student_practices.messages import StudentPracticeMessages
 from student_practices.models import (
     DocumentHelper,
@@ -73,6 +79,8 @@ from .serializers import (
     EmployerInvitationApprovalSerializer,
     EmployerInvitationSerializer,
     EvaluationSerializer,
+    ExternalEvaluationDataSerializer,
+    ExternalEvaluationSubmitSerializer,
     ListStudentPracticeSerializer,
     StudentPracticeCardSerializer,
     TransitionStudentPracticeSerializer,
@@ -1332,6 +1340,112 @@ class EvaluationViewSet(ModelViewSet):
 
         headers = self.get_success_headers(serializer.data)
         return Response(serializer.data, status=status.HTTP_201_CREATED, headers=headers)
+
+
+class ExternalEvaluationView(APIView):
+    """R-10/WP-15: veřejné hodnocení individuální praxe externím mentorem.
+
+    Bez přihlášení — autorizace je výhradně podepsaný token z e-mailu.
+    GET vrací jen bezpečná data pro formulář, POST uloží jedinou evaluaci
+    (``evaluated_by=NULL``, jméno externího mentora). Odkaz po odeslání
+    přestává platit.
+    """
+
+    permission_classes = [AllowAny]
+    authentication_classes = []
+
+    @extend_schema(
+        summary="Get external evaluation form data",
+        description="Veřejný formulář hodnocení individuální praxe (podepsaný odkaz z e-mailu).",
+        tags=["Student Practices"],
+        parameters=[
+            OpenApiParameter(
+                name="token",
+                location=OpenApiParameter.PATH,
+                type=str,
+                description="Podepsaný token z e-mailu (platnost 30 dní)",
+            ),
+        ],
+        responses={
+            200: ExternalEvaluationDataSerializer,
+            400: OpenApiResponse(description="Odkaz je neplatný nebo vypršel."),
+            409: OpenApiResponse(description="Hodnocení už bylo odesláno."),
+        },
+    )
+    def get(self, request, token):
+        try:
+            sp = resolve_external_evaluation(token)
+        except ExternalEvaluationError as exc:
+            return Response({"detail": exc.detail}, status=exc.status_code)
+
+        practice = sp.practice
+        external_info = practice.external_employer
+        data = {
+            "practice_title": practice.title,
+            "student_name": sp.user.full_name if sp.user else "",
+            "employer_name": (external_info.name if external_info else "") or practice.title,
+            "contact_name": external_evaluator_contact(sp)[1],
+            "start_date": sp.start_date or practice.start_date,
+            "end_date": sp.end_date or practice.end_date,
+            "hours_completed": sp.hours_completed,
+        }
+        return Response(ExternalEvaluationDataSerializer(instance=data).data, status=status.HTTP_200_OK)
+
+    @extend_schema(
+        summary="Submit external evaluation",
+        description="Bez přihlášení; platí jen pro individuální praxi v stavu ENDED a jen jednou.",
+        tags=["Student Practices"],
+        parameters=[
+            OpenApiParameter(
+                name="token",
+                location=OpenApiParameter.PATH,
+                type=str,
+                description="Podepsaný token z e-mailu (platnost 30 dní)",
+            ),
+        ],
+        request=ExternalEvaluationSubmitSerializer,
+        responses={
+            201: EvaluationSerializer,
+            400: OpenApiResponse(description="Neplatný odkaz nebo neplatná data."),
+            409: OpenApiResponse(description="Hodnocení už bylo odesláno."),
+        },
+    )
+    def post(self, request, token):
+        from django.core.files.base import ContentFile
+
+        from student_practices.pdf_service import PDFEvaluationProtocolGenerator
+
+        try:
+            sp = resolve_external_evaluation(token)
+        except ExternalEvaluationError as exc:
+            return Response({"detail": exc.detail}, status=exc.status_code)
+
+        serializer = ExternalEvaluationSubmitSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        evaluator_name = external_evaluator_contact(sp)[1]
+
+        try:
+            with transaction.atomic():
+                locked_sp = lock_student_practice(sp.pk)
+                if Evaluation.objects.filter(student_practice=locked_sp).exists():
+                    return Response({"detail": ALREADY_EVALUATED_DETAIL}, status=status.HTTP_409_CONFLICT)
+                evaluation = serializer.save(
+                    student_practice=locked_sp,
+                    evaluated_by=None,
+                    external_evaluator_name=evaluator_name,
+                )
+        except IntegrityError:
+            # Souběh dvou odeslání: OneToOne drží jen jednu evaluaci.
+            return Response({"detail": ALREADY_EVALUATED_DETAIL}, status=status.HTTP_409_CONFLICT)
+
+        try:
+            pdf_bytes = PDFEvaluationProtocolGenerator.generate_pdf(evaluation)
+            filename = f"eval_protocol_sp_{sp.student_practice_id}.pdf"
+            evaluation.pdf_protokol.save(filename, ContentFile(pdf_bytes), save=True)
+        except Exception as e:
+            logger.error(f"Failed to generate external evaluation PDF protocol: {e}")
+
+        return Response(EvaluationSerializer(evaluation).data, status=status.HTTP_201_CREATED)
 
 
 class StudentPracticeHistoryView(APIView):

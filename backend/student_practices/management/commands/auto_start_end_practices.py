@@ -83,6 +83,12 @@ class Command(BaseCommand):
                             notification_type=NotificationType.INFO,
                         )
 
+                    # R-10/WP-15: u individuální praxe mentor nemá účet —
+                    # pošli mu podepsaný odkaz e-mailem (až po commitu).
+                    from student_practices.external_evaluation import schedule_external_evaluation_email
+
+                    schedule_external_evaluation_email(sp)
+
                     # H-06: výzva mentorovi (kontaktní osobě nabídky) k hodnocení.
                     # Bez studenta (anonymizovaný/smazaný účet) se mentor neoslovuje.
                     contact_user = getattr(sp.practice, "contact_user", None) if sp.practice else None

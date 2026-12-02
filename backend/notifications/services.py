@@ -719,6 +719,49 @@ class EmailService:
         )
         EmailService._send_email(subject, message, recipient_emails)
 
+    @staticmethod
+    def notify_external_evaluator(student_practice_id):
+        """R-10/WP-15: e-mail externímu mentorovi s odkazem na hodnocení.
+
+        Mentor se neregistruje; odkaz je podepsaný token s platností 30 dní.
+        Volá se z ``transaction.on_commit`` po přechodu praxe do ENDED, takže
+        se e-mail neodešle při rollbacku. Idempotence: existující hodnocení
+        e-mail potlačí.
+        """
+        from student_practices.external_evaluation import (
+            external_evaluator_contact,
+            make_external_evaluation_url,
+        )
+        from student_practices.models import Evaluation, StudentPractice
+
+        student_practice = (
+            StudentPractice.objects.select_related("practice__external_employer", "user").filter(pk=student_practice_id).first()
+        )
+        if student_practice is None or student_practice.practice is None:
+            return
+        practice = student_practice.practice
+        if not practice.is_external:
+            return
+        if Evaluation.objects.filter(student_practice=student_practice).exists():
+            return
+
+        recipient_email, contact_name = external_evaluator_contact(student_practice)
+        if not recipient_email:
+            return
+
+        student_name = student_practice.user.full_name if student_practice.user else "student"
+        employer_name = practice.external_employer.name if practice.external_employer else practice.title
+        evaluation_url = make_external_evaluation_url(student_practice)
+        subject = f"Žádost o hodnocení praxe: {practice.title}"
+        message = (
+            f"Dobrý den{' ' + contact_name if contact_name else ''},\n\n"
+            f"praxe studenta {student_name} v organizaci {employer_name} byla ukončena.\n"
+            f"Vyplňte prosím hodnocení praxe na odkazu níže (odkaz platí 30 dní):\n\n"
+            f"{evaluation_url}\n\n"
+            f"Tým InternHub"
+        )
+        EmailService._send_email(subject, message, [recipient_email])
+
 
 class NotificationService:
     """In-app notification service.

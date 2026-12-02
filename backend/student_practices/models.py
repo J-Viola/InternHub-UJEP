@@ -595,6 +595,9 @@ class Evaluation(models.Model):
         blank=True,
         related_name="evaluations_given",
     )
+    # R-10/WP-15: jméno externího mentora u individuální praxe — hodnotitel
+    # nemá účet, takže identitu nese toto pole (evaluated_by zůstává NULL).
+    external_evaluator_name = models.CharField(max_length=255, blank=True, default="")
     evaluated_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:

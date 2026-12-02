@@ -978,6 +978,13 @@ class StudentPracticeService:
         if old_state == StudentPracticeWorkflowState.ENDED and target_state == StudentPracticeWorkflowState.COMPLETED:
             _generate_completion_protocol(sp)
 
+        # --- R-10/WP-15: po ukončení individuální praxe oslov externího
+        # mentora (bez účtu) podepsaným odkazem; e-mail až po commitu. ---
+        if old_state != StudentPracticeWorkflowState.ENDED and target_state == StudentPracticeWorkflowState.ENDED:
+            from student_practices.external_evaluation import schedule_external_evaluation_email
+
+            schedule_external_evaluation_email(sp)
+
         # --- Log state transition ---
         ActionLogService.log(
             user=actor,
