@@ -2104,6 +2104,73 @@ paths:
       responses:
         '204':
           description: No response body
+  /api/student-practices/external-evaluation/{token}/:
+    get:
+      operationId: student_practices_external_evaluation_retrieve
+      description: Veřejný formulář hodnocení individuální praxe (podepsaný odkaz
+        z e-mailu).
+      summary: Get external evaluation form data
+      parameters:
+      - in: path
+        name: token
+        schema:
+          type: string
+        description: Podepsaný token z e-mailu (platnost 30 dní)
+        required: true
+      tags:
+      - Student Practices
+      security:
+      - {}
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExternalEvaluationData'
+          description: ''
+        '400':
+          description: Odkaz je neplatný nebo vypršel.
+        '409':
+          description: Hodnocení už bylo odesláno.
+    post:
+      operationId: student_practices_external_evaluation_create
+      description: Bez přihlášení; platí jen pro individuální praxi v stavu ENDED
+        a jen jednou.
+      summary: Submit external evaluation
+      parameters:
+      - in: path
+        name: token
+        schema:
+          type: string
+        description: Podepsaný token z e-mailu (platnost 30 dní)
+        required: true
+      tags:
+      - Student Practices
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExternalEvaluationSubmitRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/ExternalEvaluationSubmitRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/ExternalEvaluationSubmitRequest'
+        required: true
+      security:
+      - {}
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Evaluation'
+          description: ''
+        '400':
+          description: Neplatný odkaz nebo neplatná data.
+        '409':
+          description: Hodnocení už bylo odesláno.
   /api/student-practices/invitations/:
     get:
       operationId: student_practices_invitations_list
@@ -3872,6 +3939,9 @@ components:
         evaluated_by_name:
           type: string
           readOnly: true
+        external_evaluator_name:
+          type: string
+          readOnly: true
         evaluated_at:
           type: string
           format: date-time
@@ -3881,6 +3951,7 @@ components:
       - evaluated_by
       - evaluated_by_name
       - evaluation_id
+      - external_evaluator_name
       - pdf_protokol
     EvaluationRequest:
       type: object
@@ -3918,6 +3989,79 @@ components:
           pattern: (?:pdf)$
       required:
       - student_practice_id
+    ExternalEvaluationData:
+      type: object
+      description: 'R-10/WP-15: veřejný GET vrací jen bezpečná data pro hodnoticí
+        formulář.'
+      properties:
+        practice_title:
+          type: string
+        student_name:
+          type: string
+        employer_name:
+          type: string
+        contact_name:
+          type: string
+        start_date:
+          type: string
+          format: date
+          nullable: true
+        end_date:
+          type: string
+          format: date
+          nullable: true
+        hours_completed:
+          type: integer
+          nullable: true
+      required:
+      - contact_name
+      - employer_name
+      - end_date
+      - hours_completed
+      - practice_title
+      - start_date
+      - student_name
+    ExternalEvaluationSubmitRequest:
+      type: object
+      description: |-
+        R-10/WP-15: veřejné POST — stejná pravidla jako hodnocení mentorem.
+
+        Hodnotitel nemá účet: ``evaluated_by`` se nenastavuje a jméno nese
+        ``external_evaluator_name``. PDF hodnoticího archu je povinné a jen PDF.
+      properties:
+        expertise_rating:
+          type: integer
+          maximum: 5
+          minimum: 1
+        expertise_comment:
+          type: string
+        communication_rating:
+          type: integer
+          maximum: 5
+          minimum: 1
+        communication_comment:
+          type: string
+        initiative_rating:
+          type: integer
+          maximum: 5
+          minimum: 1
+        initiative_comment:
+          type: string
+        overall_comment:
+          type: string
+        hours_completed:
+          type: integer
+          minimum: 0
+          nullable: true
+        pdf_file:
+          type: string
+          format: binary
+          pattern: (?:pdf)$
+      required:
+      - communication_rating
+      - expertise_rating
+      - initiative_rating
+      - pdf_file
     ExternalPracticePrefill:
       type: object
       description: 'WP-13: read-only data pro předvyplnění formuláře úpravy individuální
@@ -5863,6 +6007,9 @@ components:
         is_external:
           type: boolean
           readOnly: true
+        evaluation:
+          type: string
+          readOnly: true
       required:
       - approval_status
       - available_positions
@@ -5874,6 +6021,7 @@ components:
       - description
       - employer
       - end_date
+      - evaluation
       - image_base64
       - is_active
       - is_external
