@@ -246,6 +246,27 @@ describe('PraxeDetailPage — BL-04 role visibility / workflow akce', () => {
         expect((await screen.findAllByText("Zpětná vazba")).length).toBeGreaterThan(0);
     });
 
+    test('R-04: čekající dokument po opravě je vidět na kartě (ENDED, PENDING)', async () => {
+        mockGetCard.mockResolvedValue(makeEntity({
+            student_practice_documents: [{ id: 41, type: 'feedback', status: 0 }],
+            student_practice_status: { ...makeEntity().student_practice_status, workflow_status: 'ENDED' },
+        }));
+        useUser.mockReturnValue({ user: makeUser('VY') });
+        renderPage();
+        expect(await screen.findByText(/Dokumenty byly nahrány a čekají na kontrolu garantem/)).toBeInTheDocument();
+    });
+
+    test('R-04: bez čekajícího dokumentu se banner na kartě nezobrazí', async () => {
+        mockGetCard.mockResolvedValue(makeEntity({
+            student_practice_documents: [{ id: 42, type: 'feedback', status: 1 }],
+            student_practice_status: { ...makeEntity().student_practice_status, workflow_status: 'ENDED' },
+        }));
+        useUser.mockReturnValue({ user: makeUser('VY') });
+        renderPage();
+        await waitFor(() => expect(mockGetCard).toHaveBeenCalled());
+        expect(screen.queryByText(/čekají na kontrolu garantem/)).not.toBeInTheDocument();
+    });
+
   test('refreshes detail and timeline when window regains focus', async () => {
         useUser.mockReturnValue({ user: makeUser('ST') });
         renderPage();

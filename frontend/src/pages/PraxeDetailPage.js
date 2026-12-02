@@ -384,6 +384,13 @@ export default function PraxeDetailPage() {
     !user?.isOrganizationUser() &&
     !user?.isAdmin();
 
+  const workflowStatus = entity?.student_practice_status?.workflow_status;
+  // R-04: po opravě dokumentů se praxe vrací do ENDED/AWAITING_DOCUMENTS a doklad
+  // zůstává PENDING (upload nikdy neschvaluje) — čekající kontrola musí být vidět.
+  const hasPendingDocument = (docs || []).some((doc) => doc?.status === 0);
+  const repairAwaitingReview =
+    ["ENDED", "AWAITING_DOCUMENTS"].includes(workflowStatus) && hasPendingDocument;
+
   return (
     <>
       <BackButton />
@@ -521,12 +528,14 @@ export default function PraxeDetailPage() {
             </ContainerForEntity>
           )}
 
-          {/* DOCUMENTS_RESUBMITTED BANNER - C19-B: upload ≠ approval, čeká na review */}
-          {entity?.student_practice_status?.workflow_status === "DOCUMENTS_RESUBMITTED" && (
+          {/* DOCUMENT REVIEW PENDING BANNER - C19-B legacy + R-04: upload ≠ approval */}
+          {(workflowStatus === "DOCUMENTS_RESUBMITTED" || repairAwaitingReview) && (
             <ContainerForEntity property="pl-8 pr-8 pt-4 pb-4 mb-2">
               <Container property="bg-yellow-50 border-l-4 border-yellow-400 p-4 rounded-r-lg shadow-sm">
                 <Paragraph property="text-yellow-800 font-medium">
-                  {"Opravené dokumenty byly nahrány a čekají na kontrolu garantem. Garant opravu schválí u dokumentu v panelu dokumentů; zamítnutí vrátí praxi k další opravě."}
+                  {workflowStatus === "DOCUMENTS_RESUBMITTED"
+                    ? "Opravené dokumenty byly nahrány a čekají na kontrolu garantem. Garant opravu schválí u dokumentu v panelu dokumentů; zamítnutí vrátí praxi k další opravě."
+                    : "Dokumenty byly nahrány a čekají na kontrolu garantem. Garant je schválí nebo zamítne v panelu dokumentů; zamítnutí vrátí praxi k další opravě."}
                 </Paragraph>
               </Container>
             </ContainerForEntity>
