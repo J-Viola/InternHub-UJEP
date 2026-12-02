@@ -89,10 +89,10 @@ class ExportFormulaInjectionTests(TestCase):
             "Praxe",
             "Organizace",
             "Obor / Předmět",
-            "Stav workflow",
+            "Stav",
             "Datum přihlášky",
-            "Od",
-            "Do",
+            "Termín od",
+            "Termín do",
             "Dokončené hodiny",
             "Garant",
         ]

@@ -103,10 +103,10 @@ class ExportColumnsTests(ExportRF21BTests):
                 "Praxe",
                 "Organizace",
                 "Obor / Předmět",
-                "Stav workflow",
+                "Stav",
                 "Datum přihlášky",
-                "Od",
-                "Do",
+                "Termín od",
+                "Termín do",
                 "Dokončené hodiny",
                 "Garant",
                 "Akademický rok",
@@ -119,7 +119,7 @@ class ExportColumnsTests(ExportRF21BTests):
 
         self.assertEqual(response.status_code, 200)
         rows = list(csv.reader(io.StringIO(response.content.decode("utf-8"))))
-        self.assertEqual(rows[0], ["Student", "Organizace", "Stav workflow", "Od", "Do", "Garant"])
+        self.assertEqual(rows[0], ["Student", "Organizace", "Stav", "Termín od", "Termín do", "Garant"])
         self.assertEqual(len(rows[1]), 6)
 
     def test_xlsx_subset_contains_only_selected_columns(self):

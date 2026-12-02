@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
 import Container from "@core/Container/Container";
 import Headings from "@core/Text/Headings";
 import BackButton from "@core/Button/BackButton";
@@ -14,8 +14,53 @@ import { useSubjectAPI } from "@api/subject/subjectAPI";
 import { getStateLabel } from "@core/StateBadge/StateBadge";
 
 import getApiErrorMessage from "@utils/apiErrorUtils";
+import usePolling, { POLLING_INTERVAL_MS } from "@hooks/usePolling";
+
 // Číselná mapa StateBadge obsahuje všech 14 stavů StudentPractice, nikoli stavy nabídek.
 const exportWorkflowStates = Array.from({ length: 14 }, (_, value) => value);
+
+// R-06: sloupce exportu převzaté z backend/api/export_service.py (klíč, česká hlavička).
+// Pořadí odpovídá definici na backendu; BDD „termín“ = start_date + end_date.
+const exportColumnDefs = [
+    ["student_practice_id", "ID přihlášky"],
+    ["student", "Student"],
+    ["student_email", "Email studenta"],
+    ["practice_title", "Praxe"],
+    ["organization", "Organizace"],
+    ["subject", "Obor / Předmět"],
+    ["workflow_state", "Stav"],
+    ["application_date", "Datum přihlášky"],
+    ["start_date", "Termín od"],
+    ["end_date", "Termín do"],
+    ["hours_completed", "Dokončené hodiny"],
+    ["garant", "Garant"],
+    ["academic_year", "Akademický rok"],
+];
+
+// UI: BDD „termín“ je jeden výběr pro dvojici start_date + end_date.
+const exportColumnOptions = [];
+exportColumnDefs.forEach(([key, label]) => {
+    if (key === "end_date") return;
+    if (key === "start_date") {
+        exportColumnOptions.push({ key: "termin", label: "Termín", columns: ["start_date", "end_date"] });
+        return;
+    }
+    exportColumnOptions.push({ key, label, columns: [key] });
+});
+
+
+// PracticeWorkflowState.CONTENT_REJECTED = 2 (backend/practices/models.py).
+const CONTENT_REJECTED = 2;
+
+// Export může přijít jako Blob i pro chybovou odpověď — přečti tělo jako JSON.
+const parseBlobPayload = async (data) => {
+    if (!data || typeof data.text !== "function") return null;
+    try {
+        return JSON.parse(await data.text());
+    } catch {
+        return null;
+    }
+};
 
 const riskStyles = {
     APPROVAL_STALLED: { label: () => "Zdlouhavé schvalování", classes: 'bg-amber-100 text-amber-900 border-amber-300' },
@@ -51,15 +96,25 @@ export default function SpravaStaziPage() {
     const api = useApi();
     const subjectAPI = useSubjectAPI();
     const [exportFilters, setExportFilters] = useState({ academic_year: '', workflow_state: '', subject_id: '', institution: '' });
+    const [exportFormat, setExportFormat] = useState('xlsx');
+    const [exportColumns, setExportColumns] = useState(() => exportColumnDefs.map(([key]) => key));
+    const [columnsError, setColumnsError] = useState(null);
     const [subjects, setSubjects] = useState([]);
     const [subjectsLoading, setSubjectsLoading] = useState(true);
     const [subjectsError, setSubjectsError] = useState(false);
+    // C-01 FE: zamítnutí inzerátu s povinným důvodem.
+    const [rejectPop, setRejectPop] = useState(false);
+    const [rejectReason, setRejectReason] = useState('');
+    const [rejectError, setRejectError] = useState(null);
 
     const activeFilter = searchParams.get("state") || "ALL";
 
-    const fetchData = async () => {
-        setLoading(true);
-        setError(null);
+    // silent = polling/focus refresh: nesmí přepnout stránku do stavu načítání ani smazat data.
+    const fetchData = async ({ silent = false } = {}) => {
+        if (!silent) {
+            setLoading(true);
+            setError(null);
+        }
         try {
             const res = user.isAdmin()
                 ? await nabidkaAPI.getAdminPractices()
@@ -68,6 +123,8 @@ export default function SpravaStaziPage() {
             setToApprove(res.to_approve_practices || []);
             // FE-004: schválené (automaticky aktivované) nabídky zůstávají viditelné.
             setActiveOffers(res.active_offers || []);
+            // DK-09: úspěšný tichý refresh vyléčí i chybu z předchozího načtení.
+            setError(null);
 
             try {
                 const statsRes = await api.get('/dashboard/stats/');
@@ -76,18 +133,20 @@ export default function SpravaStaziPage() {
                 console.error("Chyba při načítání statistik dashboardu:", sErr);
             }
         } catch {
-            setError("Nepodařilo se načíst stáže. Zkuste to prosím znovu.");
-            setApproved([]);
-            setToApprove([]);
-            setActiveOffers([]);
+            if (!silent) {
+                setError("Nepodařilo se načíst stáže. Zkuste to prosím znovu.");
+                setApproved([]);
+                setToApprove([]);
+                setActiveOffers([]);
+            }
         } finally {
-            setLoading(false);
+            if (!silent) setLoading(false);
         }
     };
 
     const handleExport = async (format) => {
         try {
-            const params = { format };
+            const params = { format, columns: exportColumns.join(',') };
             Object.entries(exportFilters).forEach(([key, value]) => {
                 const trimmed = value.trim();
                 if (trimmed) params[key] = trimmed;
@@ -99,8 +158,10 @@ export default function SpravaStaziPage() {
 
             // HTTP 202 → async export se zpracovává.
             // Nestahujeme blob, jen informujeme; download přijde notifikací EXPORT_READY.
+            // Zprávu bere z pole `message` (BDD UC10), jinak použije stejný text.
             if (response.status === 202) {
-                addMessage("Export se zpracovává. Budete notifikováni po dokončení.", 'I');
+                const payload = await parseBlobPayload(response.data);
+                addMessage(payload?.message || "Export se zpracovává. Budete notifikováni po dokončení.", 'I');
                 return;
             }
 
@@ -109,15 +170,10 @@ export default function SpravaStaziPage() {
             // podle content-type a přítomnosti export_id/task_id.
             const contentType = response.headers?.['content-type'] || '';
             if (contentType.includes('application/json')) {
-                try {
-                    const text = await response.data.text();
-                    const payload = JSON.parse(text);
-                    if (payload && (payload.export_id || payload.task_id)) {
-                        addMessage("Export se zpracovává. Budete notifikováni po dokončení.", 'I');
-                        return;
-                    }
-                } catch {
-                    // Není validní JSON — pokračuj jako soubor
+                const payload = await parseBlobPayload(response.data);
+                if (payload && (payload.export_id || payload.task_id)) {
+                    addMessage(payload.message || "Export se zpracovává. Budete notifikováni po dokončení.", 'I');
+                    return;
                 }
             }
 
@@ -133,15 +189,43 @@ export default function SpravaStaziPage() {
             window.URL.revokeObjectURL(url);
             addMessage(`Export ${format.toUpperCase()} byl úspěšně vygenerován.`, 'S');
         } catch (err) {
-            const msg = err?.response?.data?.error || "Něco se pokazilo";
-            addMessage(msg, 'E');
+            // A-L5-05 / H-09: chybová odpověď exportu přichází jako Blob — přečti `detail`.
+            const payload = await parseBlobPayload(err?.response?.data);
+            if (typeof payload?.detail === 'string' && payload.detail) {
+                addMessage(payload.detail, 'E');
+                return;
+            }
+            addMessage(getApiErrorMessage(err, "Něco se pokazilo"), 'E');
         }
+    };
+
+    const toggleColumn = (option) => {
+        setColumnsError(null);
+        setExportColumns((current) => {
+            const allSelected = option.columns.every((key) => current.includes(key));
+            const next = allSelected
+                ? current.filter((key) => !option.columns.includes(key))
+                : [...current, ...option.columns];
+            // Pořadí klíčů drž podle definice backendu.
+            return exportColumnDefs.map(([key]) => key).filter((key) => next.includes(key));
+        });
+    };
+
+    const handleExportSubmit = (event) => {
+        event.preventDefault();
+        if (exportColumns.length === 0) {
+            setColumnsError("Vyberte alespoň jeden sloupec.");
+            return;
+        }
+        setColumnsError(null);
+        handleExport(exportFormat);
     };
 
     const handleApprove = async () => {
         if (!selectedEntity) return;
         try {
             await nabidkaAPI.changeStatus(selectedEntity.practice_id, { "approval_status": 1 });
+            addMessage("Nabídka byla schválena", "S");
             setPop(false);
             setSelectedEntity(null);
             fetchData();
@@ -152,16 +236,36 @@ export default function SpravaStaziPage() {
         }
     };
 
+    const resetRejectDialog = () => {
+        setRejectPop(false);
+        setRejectReason('');
+        setRejectError(null);
+    };
+
+    // C-01 FE/A-L1-02: zamítnutí inzerátu vyžaduje důvod a jde přes state machine.
+    const handleRejectStart = () => {
+        setPop(false);
+        setRejectReason('');
+        setRejectError(null);
+        setRejectPop(true);
+    };
+
     const handleReject = async () => {
         if (!selectedEntity) return;
+        const reason = rejectReason.trim();
+        if (!reason) {
+            setRejectError("Důvod zamítnutí je povinný.");
+            return;
+        }
         try {
-            await nabidkaAPI.changeStatus(selectedEntity.practice_id, { "approval_status": 2 });
-            setPop(false);
+            await nabidkaAPI.transitionPractice(selectedEntity.practice_id, CONTENT_REJECTED, reason);
+            addMessage("Nabídka byla zamítnuta", "S");
+            resetRejectDialog();
             setSelectedEntity(null);
             fetchData();
         } catch (error) {
             addMessage(getApiErrorMessage(error, "Něco se pokazilo"), "E");
-            setPop(false);
+            resetRejectDialog();
             setSelectedEntity(null);
         }
     };
@@ -188,6 +292,21 @@ export default function SpravaStaziPage() {
         };
         loadSubjects();
         return () => { cancelled = true; };
+    }, []);
+
+    // DK-09: dashboard se sám obnovuje (polling + návrat na kartu), bez načítacího bloku.
+    usePolling(() => fetchData({ silent: true }), POLLING_INTERVAL_MS);
+
+    useEffect(() => {
+        const refreshWhenVisible = () => {
+            if (document.visibilityState === "visible") fetchData({ silent: true });
+        };
+        window.addEventListener("focus", refreshWhenVisible);
+        document.addEventListener("visibilitychange", refreshWhenVisible);
+        return () => {
+            window.removeEventListener("focus", refreshWhenVisible);
+            document.removeEventListener("visibilitychange", refreshWhenVisible);
+        };
     }, []);
 
     const handleView = (type, entity) => {
@@ -260,10 +379,7 @@ export default function SpravaStaziPage() {
 
             </Container>
 
-            <form aria-label={"Filtry exportu"} onSubmit={(event) => {
-                event.preventDefault();
-                handleExport('xlsx');
-            }} className="mb-6 rounded-lg border border-gray-200 bg-white p-4">
+            <form aria-label={"Filtry exportu"} onSubmit={handleExportSubmit} className="mb-6 rounded-lg border border-gray-200 bg-white p-4">
                 <fieldset>
                     <legend className="text-sm font-semibold text-gray-900">{"Filtry exportu"}</legend>
                     <p className="mt-1 mb-3 text-xs text-gray-600">{"Filtry platí pouze pro export. Prázdná pole výběr neomezují."}</p>
@@ -308,20 +424,39 @@ export default function SpravaStaziPage() {
                     </div>
                     {subjectsError && <p id="export-subject-error" role="status" className="mt-2 text-xs text-red-700">{"Předměty se nepodařilo načíst. Export je dostupný bez filtru předmětu."}</p>}
                 </fieldset>
-                <div className="mt-3 flex flex-wrap justify-end gap-2">
+                <fieldset className="mt-3">
+                    <legend className="text-sm font-semibold text-gray-900">{"Sloupce exportu"}</legend>
+                    <p className="mt-1 mb-2 text-xs text-gray-600">{"Vyberte sloupce, které se mají exportovat."}</p>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1">
+                        {exportColumnOptions.map((option) => (
+                            <label key={option.key} className="flex items-center gap-2 text-xs text-gray-700">
+                                <input
+                                    type="checkbox"
+                                    checked={option.columns.every((key) => exportColumns.includes(key))}
+                                    onChange={() => toggleColumn(option)}
+                                    className="rounded border-gray-300 text-blue-600 focus-visible:outline-blue-600"
+                                />
+                                {option.label}
+                            </label>
+                        ))}
+                    </div>
+                    {columnsError && <p role="alert" className="mt-2 text-xs text-red-700">{columnsError}</p>}
+                </fieldset>
+                <div className="mt-3 flex flex-wrap items-end justify-end gap-2">
+                    <label className="text-xs font-medium text-gray-700" htmlFor="export-format">
+                        {"Formát"}
+                        <select id="export-format" name="format" value={exportFormat}
+                            onChange={(event) => setExportFormat(event.target.value)}
+                            className="mt-1 block w-full rounded-md border border-gray-300 bg-white p-2 text-sm focus-visible:outline-blue-600">
+                            <option value="xlsx">{"XLSX"}</option>
+                            <option value="csv">{"CSV"}</option>
+                        </select>
+                    </label>
                     <button
-                        type="submit" value="xlsx"
+                        type="submit"
                         className="bg-green-600 hover:bg-green-700 text-white text-xs px-3 py-2 rounded-md font-medium transition-colors"
                     >
-                        {"Export XLSX"}
-                    </button>
-                    <button
-                        type="button" onClick={(event) => {
-                            if (event.currentTarget.form.reportValidity()) handleExport('csv');
-                        }}
-                        className="bg-blue-600 hover:bg-blue-700 text-white text-xs px-3 py-2 rounded-md font-medium transition-colors"
-                    >
-                        {"Export CSV"}
+                        {"Exportovat"}
                     </button>
                 </div>
             </form>
@@ -561,11 +696,43 @@ export default function SpravaStaziPage() {
                     onClose={handleClosePop}
                     onSubmit={handleApprove}
                     onSubmitText={"Schválit"}
-                    onReject={handleReject}
+                    onReject={handleRejectStart}
                     onRejectText={"Zamítnout"}
                     title={"Opravdu chcete změnit stav nabídky?"}
                     text={`Chcete změnit stav nabídky: ${selectedEntity?.title || ""}?`}
                 />
+            }
+            {rejectPop &&
+                <PopUpCon
+                    onClose={resetRejectDialog}
+                    onSubmit={handleReject}
+                    onSubmitText={"Zamítnout"}
+                    onReject={resetRejectDialog}
+                    onRejectText={"Zrušit"}
+                    title={"Důvod zamítnutí"}
+                    text={"Zadejte důvod zamítnutí nabídky. Důvod uvidí organizace."}
+                >
+                    <Container property={"mt-4 mb-4 px-4"}>
+                        <label className="block text-sm font-medium text-gray-700" htmlFor="reject-reason">
+                            {"Důvod zamítnutí"}
+                            <textarea
+                                id="reject-reason"
+                                value={rejectReason}
+                                onChange={(event) => {
+                                    setRejectReason(event.target.value);
+                                    if (rejectError) setRejectError(null);
+                                }}
+                                aria-describedby={rejectError ? "reject-reason-error" : undefined}
+                                className="mt-1 w-full p-3 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 min-h-[100px] resize-none text-sm"
+                            />
+                        </label>
+                        {rejectError && (
+                            <p id="reject-reason-error" role="alert" className="mt-2 text-xs text-red-500">
+                                {rejectError}
+                            </p>
+                        )}
+                    </Container>
+                </PopUpCon>
             }
         </>
     )
