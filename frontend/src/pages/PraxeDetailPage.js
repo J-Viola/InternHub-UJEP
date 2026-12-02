@@ -917,6 +917,20 @@ export default function PraxeDetailPage() {
             </Container>
           </ContainerForEntity>
 
+          {/* R-10/WP-15: kdo praxi hodnotil — u individuální praxe externí mentor bez účtu. */}
+          {entity?.evaluation && (
+            <ContainerForEntity property="pl-8 pr-8 pt-4 pb-2">
+              <Headings sizeTag="h4" property="mb-2">
+                {"Hodnocení praxe"}
+              </Headings>
+              <Paragraph property="text-gray-700">
+                {entity.evaluation.external_evaluator_name
+                  ? `Hodnotil externí mentor: ${entity.evaluation.external_evaluator_name}`
+                  : `Hodnotil: ${entity.evaluation.evaluated_by_name || "neuvedeno"}`}
+              </Paragraph>
+            </ContainerForEntity>
+          )}
+
           {/* TIMELINE - historie změn stavu */}
           {entity?.student_practice_status && (
             <ContainerForEntity property="pl-8 pr-8 pt-4 pb-8 mt-2">

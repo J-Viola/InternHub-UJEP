@@ -48,6 +48,8 @@ Feature: Individuální (manuální) životní cyklus praxe
     When uplyne stanovený časový rámec praxe
     Then praxe se přepne do stavu "Ukončeno"
 
+  # Pozn.: u individuální (externí) praxe mentor nedostane účet — po ukončení praxe
+  #   obdrží e-mailem unikátní odkaz na hodnoticí formulář, který otevře bez přihlášení.
   # AC-LM-06 | UAT: TC-15-06
   Scenario: Splnění individuální praxe
     Given existuje individuální praxe ve stavu "Ukončeno"

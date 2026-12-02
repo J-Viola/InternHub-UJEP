@@ -246,6 +246,22 @@ describe('PraxeDetailPage — BL-04 role visibility / workflow akce', () => {
         expect((await screen.findAllByText("Zpětná vazba")).length).toBeGreaterThan(0);
     });
 
+    test('R-10: karta ukáže, že hodnotil externí mentor', async () => {
+        mockGetCard.mockResolvedValue(makeEntity({
+            student_practice_status: { ...makeEntity().student_practice_status, workflow_status: 'COMPLETED' },
+            evaluation: {
+                evaluation_id: 6,
+                evaluated_by_name: null,
+                external_evaluator_name: 'Externí Mentor',
+                evaluated_at: '2026-12-02T18:19:49Z',
+                pdf_file: 'http://localhost:8801/storage/evaluations/pdf/x.pdf',
+            },
+        }));
+        useUser.mockReturnValue({ user: makeUser('VY') });
+        renderPage();
+        expect(await screen.findByText('Hodnotil externí mentor: Externí Mentor')).toBeInTheDocument();
+    });
+
     test('R-04: čekající dokument po opravě je vidět na kartě (ENDED, PENDING)', async () => {
         mockGetCard.mockResolvedValue(makeEntity({
             student_practice_documents: [{ id: 41, type: 'feedback', status: 0 }],

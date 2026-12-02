@@ -36,6 +36,7 @@ import CompaniesPage from '@pages/CompaniesPage';
 import ChangePasswordPage from '@pages/ChangePasswordPage';
 import PasswordResetRequestPage from '@pages/PasswordResetRequestPage';
 import PasswordResetConfirmPage from '@pages/PasswordResetConfirmPage';
+import ExternalEvaluationPage from '@pages/ExternalEvaluationPage';
 import NotFoundPage from '@pages/NotFoundPage';
 import ForbiddenPage from '@pages/ForbiddenPage';
 import MainLayout from '@components/Layout/MainLayout';
@@ -90,6 +91,7 @@ const CompaniesPageW      = w(CompaniesPage);
 const ChangePasswordPageW = w(ChangePasswordPage);
 const PasswordResetRequestPageW = w(PasswordResetRequestPage);
 const PasswordResetConfirmPageW = w(PasswordResetConfirmPage);
+const ExternalEvaluationPageW = w(ExternalEvaluationPage);
 const NotFoundPageW       = w(NotFoundPage);
 const ForbiddenPageW      = w(ForbiddenPage);
 
@@ -112,6 +114,8 @@ const AppRoutes = () => {
         <Route path="/registrace" element={<RegistracePageW />} />
         <Route path="/reset-password" element={<PasswordResetRequestPageW />} />
         <Route path="/reset-password/:uid/:token" element={<PasswordResetConfirmPageW />} />
+        {/* R-10: externí mentor otevírá odkaz z e-mailu bez přihlášení */}
+        <Route path="/evaluace-externi/:token" element={<ExternalEvaluationPageW />} />
 
         {/* Protected routes — require a valid access token */}
         <Route path="/nabidka" element={<ProtectedRoute><NabidkaPageW /></ProtectedRoute>} />
