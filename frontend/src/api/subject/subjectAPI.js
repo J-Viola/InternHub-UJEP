@@ -57,11 +57,7 @@ export const useSubjectAPI = () => {
         try{
             const formData = buildFormData(data);
 
-            const response = await api.post('/subjects/', formData, {
-                headers: {
-                    'Content-Type': 'multipart/form-data',
-                },
-            });
+            const response = await api.post('/subjects/', formData);
 
             if (response && response.data) {
                 return response.data;
@@ -79,11 +75,7 @@ export const useSubjectAPI = () => {
         try {
             const formData = buildFormData(data);
 
-            const response = await api.put(`/subjects/${id}/`, formData, {
-                headers: {
-                    'Content-Type': 'multipart/form-data',
-                },
-            });
+            const response = await api.put(`/subjects/${id}/`, formData);
 
             if (response && response.data) {
                 return response.data;

@@ -36,11 +36,7 @@ export const useCompanyAPI = () => {
         try {
             const formData = buildFormData(companyData);
 
-            const response = await api.post('/users/companies/', formData, {
-                headers: {
-                    'Content-Type': 'multipart/form-data',
-                },
-            });
+            const response = await api.post('/users/companies/', formData);
             if (response && response.data) {
                 return response.data;
             }
@@ -55,11 +51,7 @@ export const useCompanyAPI = () => {
         try {
             const formData = buildFormData(companyData);
 
-            const response = await api.put(`/users/companies/${id}/`, formData, {
-                headers: {
-                    'Content-Type': 'multipart/form-data',
-                },
-            });
+            const response = await api.put(`/users/companies/${id}/`, formData);
             if (response && response.data) {
                 return response.data;
             }

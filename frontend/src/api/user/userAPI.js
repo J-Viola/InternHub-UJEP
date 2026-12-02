@@ -29,11 +29,7 @@ export const useUserAPI = () => {
         const formData = buildFormData(mappedData);
 
         try {
-            const response = await api.post('/users/register/', formData, {
-                headers: {
-                    'Content-Type': 'multipart/form-data',
-                },
-            });
+            const response = await api.post('/users/register/', formData);
             return response.data;
         } catch (error) {
             logApiError("Chyba při registraci organizace:", error);
@@ -109,11 +105,7 @@ export const useUserAPI = () => {
         try {
             const formData = buildFormData(userData);
 
-            const response = await api.post('/users/organization-users/', formData, {
-                headers: {
-                    'Content-Type': 'multipart/form-data',
-                },
-            });
+            const response = await api.post('/users/organization-users/', formData);
             return response.data;
         } catch (error) {
             logApiError("Chyba při vytváření uživatele:", error);
@@ -125,11 +117,7 @@ export const useUserAPI = () => {
         try {
             const formData = buildFormData(userData);
 
-            const response = await api.put(`/users/organization-users/${id}/`, formData, {
-                headers: {
-                    'Content-Type': 'multipart/form-data',
-                },
-            });
+            const response = await api.put(`/users/organization-users/${id}/`, formData);
             return response.data;
         } catch (error) {
             logApiError("Chyba při aktualizaci uživatele:", error);
@@ -165,11 +153,7 @@ export const useUserAPI = () => {
 
             const formData = buildFormData(cleanData);
 
-            const response = await api.patch('/users/profile/', formData, {
-                headers: {
-                    'Content-Type': 'multipart/form-data',
-                },
-            });
+            const response = await api.patch('/users/profile/', formData);
             return response.data;
         } catch (error) {
             logApiError('Chyba při aktualizaci profilu:', error);

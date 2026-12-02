@@ -14,9 +14,7 @@ export const useDocumentsAPI = () => {
 
     const uploadDocument = async (documentId, formData) => {
         try {
-            const res = await api.post(`/student-practices/upload-document/${documentId}`, formData, {
-                headers: { "Content-Type": "multipart/form-data" }
-            });
+            const res = await api.post(`/student-practices/upload-document/${documentId}`, formData);
             return res.data;
         } catch (error) {
             throw error;

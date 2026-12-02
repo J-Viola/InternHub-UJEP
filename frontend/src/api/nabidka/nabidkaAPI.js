@@ -73,11 +73,7 @@ export const useNabidkaAPI = () => {
         try {
             const formData = buildFormData(data);
 
-            const response = await api.post('/practices/employer/', formData, {
-                headers: {
-                    'Content-Type': 'multipart/form-data',
-                },
-            });
+            const response = await api.post('/practices/employer/', formData);
 
             if (response && response.data) {
                 return response.data;
@@ -93,11 +89,7 @@ export const useNabidkaAPI = () => {
         try {
             const formData = buildFormData(data);
 
-            const response = await api.post('/practices/student/apply/', formData, {
-                headers: {
-                    'Content-Type': 'multipart/form-data',
-                },
-            });
+            const response = await api.post('/practices/student/apply/', formData);
 
             if (response && response.data) {
                 return response.data;
@@ -227,11 +219,7 @@ export const useNabidkaAPI = () => {
             const formData = buildFormData(data);
 
             const method = isPartial ? 'patch' : 'put';
-            const response = await api[method](`/practices/employer/${id}/`, formData, {
-                headers: {
-                    'Content-Type': 'multipart/form-data',
-                },
-            });
+            const response = await api[method](`/practices/employer/${id}/`, formData);
 
             if (response && response.data) {
                 return response.data;
@@ -256,11 +244,7 @@ export const useNabidkaAPI = () => {
 
             const payload = hasFile && !(data instanceof FormData) ? buildFormData(data) : data;
 
-            const response = await api.post('/practices/external/', payload, {
-                headers: {
-                    'Content-Type': hasFile ? 'multipart/form-data' : 'application/json',
-                },
-            });
+            const response = await api.post('/practices/external/', payload);
 
             if (response && response.data) {
                 return response.data;
@@ -295,11 +279,7 @@ export const useNabidkaAPI = () => {
 
             const payload = hasFile && !(data instanceof FormData) ? buildFormData(data) : data;
 
-            const response = await api.put(`/practices/external/${studentPracticeId}/`, payload, {
-                headers: {
-                    'Content-Type': hasFile ? 'multipart/form-data' : 'application/json',
-                },
-            });
+            const response = await api.put(`/practices/external/${studentPracticeId}/`, payload);
 
             if (response && response.data) {
                 return response.data;
