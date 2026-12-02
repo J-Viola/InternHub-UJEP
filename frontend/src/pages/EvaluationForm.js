@@ -105,9 +105,9 @@ export default function EvaluationForm() {
           // „PDF je povinný" vracel 400 INVALID a protokol se nikdy nenahrál).
           pdf_file: pdfFile,
         });
-        await api.post("/student-practices/evaluations/", payload, {
-          headers: { "Content-Type": "multipart/form-data" },
-        });
+        // Content-Type s boundary nastaví prohlížeč sám; ruční hlavička
+        // "multipart/form-data" bez boundary vede k PARSE_ERROR / Network Error.
+        await api.post("/student-practices/evaluations/", payload);
       } else {
         payload = {
           student_practice_id: parseInt(id, 10),

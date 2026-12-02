@@ -85,6 +85,23 @@ describe('apiClient', () => {
         });
     });
 
+    describe('Content-Type (multipart)', () => {
+        test('nenastavuje globální Content-Type, aby FormData zůstala FormData', () => {
+            const mockAxiosInstance = {
+                interceptors: {
+                    request: { use: jest.fn() },
+                    response: { use: jest.fn() },
+                },
+            };
+            axios.create.mockReturnValue(mockAxiosInstance);
+
+            createApiClient(() => {});
+
+            const config = axios.create.mock.calls[0][0];
+            expect(config.headers).toBeUndefined();
+        });
+    });
+
     describe('Timeout (C6.H1)', () => {
         test('creates axios instance with timeout', () => {
             axios.create.mockReturnValue({

@@ -96,6 +96,26 @@ describe('EvaluationForm — FE-014 role guard a navigace po uložení', () => {
         expect(mockPost).toHaveBeenCalledTimes(1);
     });
 
+    test('nahrání PDF neposílá ruční Content-Type (boundary nastaví prohlížeč)', async () => {
+        useUser.mockReturnValue({ user: makeUser('VY') });
+        mockPost.mockResolvedValue({ data: { evaluation_id: 1 } });
+
+        renderForm();
+
+        const file = new File(['%PDF-1.4 test'], 'protokol.pdf', { type: 'application/pdf' });
+        const fileInput = await screen.findByLabelText("Podepsaný hodnotící arch (PDF)");
+        fireEvent.change(fileInput, { target: { files: [file] } });
+        fireEvent.click(screen.getByRole('button', { name: "Odeslat evaluaci" }));
+
+        await waitFor(() => expect(mockPost).toHaveBeenCalledTimes(1));
+        const [url, body, config] = mockPost.mock.calls[0];
+        expect(url).toBe('/student-practices/evaluations/');
+        expect(body).toBeInstanceOf(FormData);
+        // axios 1.x s JSON hlavičkou převádí FormData na JSON; ruční
+        // "multipart/form-data" zase ztratí boundary → server vrací PARSE_ERROR.
+        expect(config).toBeUndefined();
+    });
+
     // --- WP-7 / B-10 (UC12): texty formuláře dle BDD ---
     test('B-10: nadpis je „Evaluace studenta“ a tlačítko „Odeslat evaluaci“', async () => {
         useUser.mockReturnValue({ user: makeUser('VY') });

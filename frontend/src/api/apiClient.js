@@ -27,9 +27,9 @@ export const setAccessToken = (token) => { _accessToken = token; };
 export const createApiClient = (navigate) => {
     const apiClient = axios.create({
         baseURL: BASE_URL,
-        headers: {
-            'Content-Type': 'application/json',
-        },
+        // Content-Type se nenastavuje globálně: axios 1.x by u FormData s
+        // JSON hlavičkou tělo převedl na JSON. Pro objekty JSON nastaví axios
+        // sám, u FormData ho (s boundary) nastaví prohlížeč.
         withCredentials: true,
         timeout: 30000,
     });
