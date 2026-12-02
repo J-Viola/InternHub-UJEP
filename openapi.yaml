@@ -412,13 +412,27 @@ paths:
       description: |-
         Bulk data export endpoint for practices.
         Pro >500 záznamů spouští asynchronní Celery task.
+      parameters:
+      - in: query
+        name: columns
+        schema:
+          type: string
+        description: 'Čárkou oddělené klíče sloupců exportu; prázdná hodnota = všechny.
+          Pořadí ve výstupu odpovídá definici, ne parametru. BDD „termín“ = start_date
+          + end_date. Dostupné klíče: student_practice_id, student, student_email,
+          practice_title, organization, subject, workflow_state, application_date,
+          start_date, end_date, hours_completed, garant, academic_year.'
       tags:
       - export-data
       security:
       - jwtAuth: []
       responses:
         '200':
-          description: No response body
+          description: Soubor XLSX/CSV (při prázdném výsledku jen hlavička).
+        '202':
+          description: Export se zpracovává asynchronně.
+        '400':
+          description: Neznámý sloupec exportu.
   /api/export/download/{export_id}/:
     get:
       operationId: export_download_retrieve
@@ -887,6 +901,22 @@ paths:
         '204':
           description: No response body
   /api/practices/external/:
+    get:
+      operationId: practices_external_retrieve
+      description: Vrátí data individuální praxe pro předvyplnění formuláře úpravy
+        (jen student-vlastník, stav CONTENT_REJECTED).
+      summary: Get external practice for editing
+      tags:
+      - Practices - External
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExternalPracticePrefill'
+          description: ''
     post:
       operationId: practices_external_create
       description: Vytvoří mimosystémovou praxi — pro studenty nebo školy, kde firma
@@ -910,6 +940,185 @@ paths:
       - jwtAuth: []
       responses:
         '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Practice'
+          description: ''
+    put:
+      operationId: practices_external_update
+      description: Upraví individuální praxi po zamítnutí obsahu a odešle ji znovu
+        ke schválení.
+      summary: Update external practice
+      tags:
+      - Practices - External
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExternalPracticeRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/ExternalPracticeRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/ExternalPracticeRequest'
+        required: true
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Practice'
+          description: ''
+    patch:
+      operationId: practices_external_partial_update
+      description: Částečná úprava individuální praxe po zamítnutí obsahu (CONTENT_REJECTED
+        → AWAITING_CONTENT_APPROVAL).
+      summary: Partially update external practice
+      tags:
+      - Practices - External
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PatchedExternalPracticeRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/PatchedExternalPracticeRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/PatchedExternalPracticeRequest'
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Practice'
+          description: ''
+  /api/practices/external/{student_practice_id}/:
+    get:
+      operationId: practices_external_retrieve_2
+      description: Vrátí data individuální praxe pro předvyplnění formuláře úpravy
+        (jen student-vlastník, stav CONTENT_REJECTED).
+      summary: Get external practice for editing
+      parameters:
+      - in: path
+        name: student_practice_id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - Practices - External
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExternalPracticePrefill'
+          description: ''
+    post:
+      operationId: practices_external_create_2
+      description: Vytvoří mimosystémovou praxi — pro studenty nebo školy, kde firma
+        není registrována v systému.
+      summary: Create external practice
+      parameters:
+      - in: path
+        name: student_practice_id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - Practices - External
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExternalPracticeRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/ExternalPracticeRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/ExternalPracticeRequest'
+        required: true
+      security:
+      - jwtAuth: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Practice'
+          description: ''
+    put:
+      operationId: practices_external_update_2
+      description: Upraví individuální praxi po zamítnutí obsahu a odešle ji znovu
+        ke schválení.
+      summary: Update external practice
+      parameters:
+      - in: path
+        name: student_practice_id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - Practices - External
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExternalPracticeRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/ExternalPracticeRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/ExternalPracticeRequest'
+        required: true
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Practice'
+          description: ''
+    patch:
+      operationId: practices_external_partial_update_2
+      description: Částečná úprava individuální praxe po zamítnutí obsahu (CONTENT_REJECTED
+        → AWAITING_CONTENT_APPROVAL).
+      summary: Partially update external practice
+      parameters:
+      - in: path
+        name: student_practice_id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - Practices - External
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PatchedExternalPracticeRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/PatchedExternalPracticeRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/PatchedExternalPracticeRequest'
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
           content:
             application/json:
               schema:
@@ -1585,8 +1794,10 @@ paths:
   /api/student-practices/admin-view/pending-practices/:
     get:
       operationId: student_practices_admin_view_pending_practices_list
-      description: 'Returns a list of all student practices with PENDING approval
-        status. **Permissions: Admin/Staff**'
+      description: 'Returns student practices awaiting a decision — `workflow_state`
+        APPLIED or AWAITING_CONTENT_APPROVAL, plus AWAITING_DOCUMENTS/ENDED with a
+        PENDING document (čekající oprava dokumentu; not `approval_status`). **Permissions:
+        Admin/Staff or teacher/garant**'
       summary: List pending student practices (Admin)
       tags:
       - Student Practices - Admin
@@ -1605,7 +1816,8 @@ paths:
     get:
       operationId: student_practices_by_practice_list
       description: 'Returns all student practices (applications) for a specific practice.
-        **Permissions: Authenticated User**'
+        Organization users only see applications for their own practice. **Permissions:
+        Stag teacher, garant, admin, or organization owner of the practice**'
       summary: List student practices by practice ID
       parameters:
       - name: page
@@ -2038,8 +2250,9 @@ paths:
   /api/student-practices/organization-applications/:
     get:
       operationId: student_practices_organization_applications_list
-      description: 'Returns a list of all pending student applications for the practices
-        belonging to the logged-in organization. **Permissions: Organization User**'
+      description: 'Returns student applications for the practices belonging to the
+        logged-in organization that wait for its decision — `workflow_state` PRELIMINARY_APPROVED.
+        **Permissions: Organization User**'
       summary: Get pending applications for organization
       parameters:
       - name: page
@@ -2068,9 +2281,11 @@ paths:
   /api/student-practices/professor-applications/:
     get:
       operationId: student_practices_professor_applications_list
-      description: 'Returns a list of all pending student applications that the logged-in
-        professor is authorized to approve (as department head, subject manager, or
-        teacher). **Permissions: Professor User**'
+      description: 'Returns student applications awaiting a decision that the logged-in
+        professor is authorized to approve — `workflow_state` APPLIED or AWAITING_CONTENT_APPROVAL,
+        plus AWAITING_DOCUMENTS/ENDED with a PENDING document (čekající oprava dokumentu)
+        (as department head, subject manager, or teacher). **Permissions: Professor
+        User**'
       summary: Get pending applications for professor
       parameters:
       - name: page
@@ -3703,6 +3918,82 @@ components:
           pattern: (?:pdf)$
       required:
       - student_practice_id
+    ExternalPracticePrefill:
+      type: object
+      description: 'WP-13: read-only data pro předvyplnění formuláře úpravy individuální
+        praxe.'
+      properties:
+        student_practice_id:
+          type: integer
+        practice_id:
+          type: integer
+        workflow_status:
+          type: string
+        workflow_status_label:
+          type: string
+        rejection_reason:
+          type: string
+          nullable: true
+        employer_name:
+          type: string
+        contact_person:
+          type: string
+        contact_email:
+          type: string
+        ico:
+          type: string
+        address:
+          type: string
+        contact_phone:
+          type: string
+        subject_id:
+          type: integer
+          nullable: true
+        title:
+          type: string
+        description:
+          type: string
+        responsibilities:
+          type: string
+        available_positions:
+          type: integer
+          nullable: true
+        start_date:
+          type: string
+          format: date
+          nullable: true
+        end_date:
+          type: string
+          format: date
+          nullable: true
+        coefficient:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,2}(?:\.\d{0,2})?$
+          nullable: true
+        external_details_file_name:
+          type: string
+      required:
+      - address
+      - available_positions
+      - coefficient
+      - contact_email
+      - contact_person
+      - contact_phone
+      - description
+      - employer_name
+      - end_date
+      - external_details_file_name
+      - ico
+      - practice_id
+      - rejection_reason
+      - responsibilities
+      - start_date
+      - student_practice_id
+      - subject_id
+      - title
+      - workflow_status
+      - workflow_status_label
     ExternalPracticeRequest:
       type: object
       description: Serializer pro vytvoření mimosystémové praxe (studenti/škola bez
@@ -3735,9 +4026,8 @@ components:
           type: string
           format: binary
           nullable: true
-          description: Soubor s detaily mimosystémové praxe (PDF/DOCX, max 10 MB)
-            — povinné.
-          pattern: (?:pdf|docx)$
+          description: Soubor s detaily mimosystémové praxe (PDF, max 10 MB) — povinné.
+          pattern: (?:pdf)$
         subject_id:
           type: integer
           nullable: true
@@ -4565,6 +4855,72 @@ components:
           format: binary
           nullable: true
           pattern: (?:pdf)$
+    PatchedExternalPracticeRequest:
+      type: object
+      description: Serializer pro vytvoření mimosystémové praxe (studenti/škola bez
+        registrované firmy).
+      properties:
+        employer_name:
+          type: string
+          minLength: 1
+          description: Název externí organizace.
+        contact_person:
+          type: string
+          description: Kontaktní osoba v externí organizaci.
+        contact_email:
+          description: Kontaktní email externí organizace.
+          oneOf:
+          - type: string
+            format: email
+          - type: string
+            maxLength: 0
+        ico:
+          type: string
+          description: IČO externí organizace.
+        address:
+          type: string
+          description: Adresa externí organizace.
+        contact_phone:
+          type: string
+          description: Telefonní kontakt externí organizace.
+        external_details_file:
+          type: string
+          format: binary
+          nullable: true
+          description: Soubor s detaily mimosystémové praxe (PDF, max 10 MB) — povinné.
+          pattern: (?:pdf)$
+        subject_id:
+          type: integer
+          nullable: true
+        title:
+          type: string
+          maxLength: 100
+        description:
+          type: string
+        responsibilities:
+          type: string
+        available_positions:
+          type: integer
+          maximum: 2147483647
+          minimum: -2147483648
+          nullable: true
+        start_date:
+          type: string
+          format: date
+        end_date:
+          type: string
+          format: date
+        skills: {}
+        semester:
+          nullable: true
+          oneOf:
+          - $ref: '#/components/schemas/SemesterEnum'
+          - $ref: '#/components/schemas/BlankEnum'
+          - $ref: '#/components/schemas/NullEnum'
+        coefficient:
+          type: number
+          format: double
+          nullable: true
     PatchedNotificationRequest:
       type: object
       properties:
